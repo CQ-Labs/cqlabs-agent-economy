@@ -76,5 +76,11 @@
   "act": "outward-face-ruled",
   "artifact": "surface-wide",
   "note": "external operations run under CQ Labs (cqlabs.co); NEXUS is internal; surface rebranded and repo renamed cqlabs-agent-economy"
+ },
+ {
+  "ts": "2026-12-21T21:30:00Z",
+  "act": "identity-migrated",
+  "artifact": "CQ-Labs/cqlabs-agent-economy",
+  "note": "surface transferred to the CQ-Labs org — outward identity separated from the personal account; history preserved by GitHub redirect, chain appended not rewritten"
  }
 ]
