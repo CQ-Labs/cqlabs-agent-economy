@@ -207,7 +207,7 @@ def main() -> int:
         if chain_id != CHAIN_ID:
             log(f"FATAL: RPC reports chainId {chain_id}, expected {CHAIN_ID}")
             return 4
-        usdc = w3.eth.contract(address=usdc_addr, abi=USDC_ABI)
+        usdc = w3.eth.contract(address=usdc_addr, abi=USDC_ABI + BALANCE_ABI)
         v = signed.signature[64]
         eth_bal = w3.eth.get_balance(client_address)
         usdc_bal = int(usdc.functions.balanceOf(client_address).call())
@@ -226,7 +226,7 @@ def main() -> int:
             "chainId": CHAIN_ID,
             "gasPrice": w3.eth.gas_price,
         })
-        signed_tx = acct.sign_transaction(tx, private_key=acct.key)
+        signed_tx = acct.sign_transaction(tx)
         raw = getattr(signed_tx, "raw_transaction", None) or getattr(signed_tx, "rawTransaction")
         tx_hash = w3.eth.send_raw_transaction(raw)
         tx_hash_str = HexBytes(tx_hash).hex()

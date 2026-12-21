@@ -162,6 +162,7 @@ def settle_on_chain(value: int) -> tuple[bool, str]:
 
 
 def handle_payment(hdr_b64: str) -> Response:
+    global _settled_baseline
     # ---- decode ----
     try:
         outer = json.loads(base64.b64decode(hdr_b64, validate=True))
