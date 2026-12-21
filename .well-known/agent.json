@@ -1,7 +1,7 @@
 {
   "name": "CQ Labs Trust Layer",
   "description": "Deterministic trust services for the agent economy: law-check verdicts on counterparties, verified custody for machine transactions, and a public receipt log with named audit depth. Every claim we sell, we first ran on ourselves — receipts public.",
-  "url": "https://CQ-Labs.github.io/cqlabs-agent-economy/",
+  "url": "https://agents.cqlabs.co/",
   "version": "0.1.0",
   "protocolVersion": "0.2.9",
   "provider": {
