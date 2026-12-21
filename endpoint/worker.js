@@ -29,7 +29,7 @@
 //   - data/ofac_snapshot.generated.js  <- endpoint/data/ofac_digital_currency_addresses.json
 //   - report.generated.js              <- reports/agents-with-money-v0.md
 
-import { OFAC_SNAPSHOT } from "./data/ofac_snapshot.generated.js";
+import { OFAC_SNAPSHOT } from "./ofac_snapshot.generated.js";
 import { REPORT_MD } from "./report.generated.js";
 
 // ------------------------------------------------------------ config --------
@@ -542,9 +542,10 @@ export async function evaluate(payload) {
 // --------------------------------------------------- AAT receipts (isolate) --
 // In-memory generation, spliced to AAT_TAIL_HASH at genesis. Per-isolate:
 // eviction loses it (named honestly; KV binding is the persistence follow-up).
-const receiptState = { records: [], session_id: crypto.randomUUID() };
+const receiptState = { records: [], session_id: null }; // lazy-init: random is banned in global scope
 
 function aatRecord(seq, actionType, actionDetail, outcome, recordPhase, parentId, prevHash, extra) {
+  if (!receiptState.session_id) receiptState.session_id = crypto.randomUUID();
   const rec = {
     record_id: crypto.randomUUID(),
     timestamp: new Date().toISOString().replace(/\.(\d{3})\d*Z$/, ".$1Z"),
@@ -612,19 +613,30 @@ function paymentRequired(error) {
     audit: "402 price quote only - no verification performed on this request",
   }, 402);
 }
+const RPC_ENDPOINTS = [CONFIG.RPC_URL, "https://base-sepolia-rpc.publicnode.com", "https://base-sepolia.drpc.org", "https://base-sepolia.gateway.tenderly.co"];
 async function usdcBalanceRaw() {
-  const body = JSON.stringify([{
-    to: CONFIG.USDC_ADDRESS,
-    data: "0x70a08231" + pad32(CONFIG.PAY_TO), // balanceOf(address)
-  }]);
-  const resp = await fetch(CONFIG.RPC_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body,
-    signal: AbortSignal.timeout(15_000),
+  const body = JSON.stringify({
+    jsonrpc: "2.0", id: 1,
+    method: "eth_call",
+    params: [{ to: CONFIG.USDC_ADDRESS, data: "0x70a08231" + CONFIG.PAY_TO.slice(2).toLowerCase().padStart(64, "0") }, "latest"],
   });
-  const j = await resp.json();
-  return BigInt(j.result);
+  let lastErr = null;
+  for (const rpc of RPC_ENDPOINTS) {
+    try {
+      const resp = await fetch(rpc, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+        signal: AbortSignal.timeout(15_000),
+      });
+      const j = await resp.json();
+      if (j && j.result !== undefined) return BigInt(j.result);
+      lastErr = new Error(JSON.stringify(j).slice(0, 200));
+    } catch (exc) {
+      lastErr = exc;
+    }
+  }
+  throw new Error("all RPC endpoints failed; last: " + lastErr);
 }
 async function settleOnChain(value) {
   const deadline = Date.now() + CONFIG.SETTLE_TIMEOUT_MS;
@@ -644,6 +656,39 @@ async function settleOnChain(value) {
     await new Promise((r) => setTimeout(r, CONFIG.POLL_INTERVAL_MS));
   }
   return [false, `settlement NOT observed within ${CONFIG.SETTLE_TIMEOUT_MS / 1000}s: baseline ${sessionState.settledBaseline}, last observed ${last}, needed >= ${target}`];
+}
+
+
+// ------------------------------------------------ settlement verification ----
+// x402-v2 transaction-proof shape: the payment proof is the on-chain
+// transaction receipt itself — no baseline, no delta. The receipt is read
+// from public RPCs and checked for the USDC Transfer event matching the
+// authorization (from, to, value).
+const TRANSFER_TOPIC = "0x" + Array.from(keccak256(new TextEncoder().encode("Transfer(address,address,uint256)"))).map((b) => b.toString(16).padStart(2, "0")).join("");
+
+async function verifySettlementTx(txHash, auth) {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [txHash] });
+  let receipt = null;
+  for (const rpc of RPC_ENDPOINTS) {
+    try {
+      const resp = await fetch(rpc, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(15_000) });
+      const j = await resp.json();
+      if (j && j.result) { receipt = j.result; break; }
+    } catch (exc) { /* next endpoint */ }
+  }
+  if (!receipt) throw new Error("the settlement receipt was not found on any public RPC — it may still be propagating; retry");
+  if (String(receipt.status).toLowerCase() !== "0x1") throw new Error("the settlement tx reverted on-chain");
+  const fromTopic = "0x" + String(auth.from).toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  const toTopic = "0x" + String(CONFIG.PAY_TO).toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  const valueHex = BigInt(CONFIG.MAX_AMOUNT_REQUIRED).toString(16).padStart(64, "0");
+  const hit = (receipt.logs || []).find((l) =>
+    l.address && l.address.toLowerCase() === CONFIG.USDC_ADDRESS.toLowerCase() &&
+    l.topics && l.topics[0] === TRANSFER_TOPIC &&
+    l.topics[1] && l.topics[1].toLowerCase() === fromTopic &&
+    l.topics[2] && l.topics[2].toLowerCase() === toTopic &&
+    BigInt("0x" + String(l.data).replace(/^0x/, "")) >= BigInt(CONFIG.MAX_AMOUNT_REQUIRED));
+  if (!hit) throw new Error("no USDC Transfer event to the merchant matching the authorization was found in the settlement receipt");
+  return { block: receipt.blockNumber, logIndex: hit.logIndex };
 }
 
 async function handlePayment(hdr) {
@@ -710,26 +755,24 @@ async function handlePayment(hdr) {
     payer: signer, amount_raw: Number(auth.value), nonce: nonceHex,
     sanctions_screen: { verdict: taint.verdict, source: taint.source },
   }, "success", "pre_execution");
-  if (sessionState.settledBaseline === null) {
-    try {
-      sessionState.settledBaseline = await usdcBalanceRaw();
-    } catch (exc) {
-      return paymentRequired(`cannot reach chain for baseline: ${exc}`);
-    }
-  }
-  const [ok, detail] = await settleOnChain(BigInt(auth.value));
-  if (!ok) {
+  // settlement verification: the payment proof is the on-chain transaction
+  // receipt itself (x402-v2 transaction-proof shape) — no baseline, no delta.
+  let settlement;
+  try {
+    settlement = await verifySettlementTx(txHash, auth);
+  } catch (exc) {
     await emit("tool_response", {
-      endpoint: "/report", event: "release_aborted", detail,
-      pre_record_id: pre.record_id, audit_depth: "balance-delta poll failed; release aborted",
+      endpoint: "/report", event: "release_aborted", detail: String(exc),
+      pre_record_id: pre.record_id, audit_depth: "settlement verification failed; release aborted",
     }, "failure", "post_execution", { authorization_record_id: pre.record_id });
-    return paymentRequired(detail);
+    return paymentRequired(`settlement not verifiable: ${exc}`);
   }
+  const detail = `settlement verified on-chain: tx ${txHash} (block ${settlement.block}), USDC Transfer to ${CONFIG.PAY_TO} observed in the receipt logs`;
   const post = await emit("tool_call", {
     endpoint: "/report", network: CONFIG.NETWORK, asset: CONFIG.USDC_ADDRESS,
     payer: signer, amount_raw: Number(auth.value), nonce: nonceHex, tx_hash: txHash,
-    verifier: "on-chain USDC balance-delta poll (>= 1500000 raw, 90s window, public RPC)",
-    audit_depth: "EIP-712 signer recovery + authorization field checks + nonce replay set + payer screened against OFAC SDN digital-currency snapshot + ON-CHAIN USDC balance-delta poll; tx receipt NOT parsed, facilitator NOT used (self-facilitated)",
+    verifier: "on-chain tx-receipt verification (USDC Transfer event parsed from the settlement receipt, public RPCs)",
+    audit_depth: "EIP-712 signer recovery + authorization field checks + nonce replay set + payer screened against OFAC SDN digital-currency snapshot + ON-CHAIN settlement receipt verification (USDC Transfer event parsed); facilitator NOT used (self-facilitated)",
     released_bytes: REPORT_MD.length,
   }, "success", "post_execution", { authorization_record_id: pre.record_id });
 

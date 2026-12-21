@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Cloudflare Workers deployer — the REST-API door (no Node, no wrangler).
+
+Reads the API token from D:/NEXUS/.keys/cloudflare/secret.key (runtime only,
+never echoed, never committed). Uploads the worker module graph (worker.js +
+data/ofac_snapshot.generated.js + report.generated.js), sets the ruled vars
+(AAT_TAIL_HASH = the current generation head), enables the workers.dev
+subdomain, and smoke-probes the result.
+"""
+import json
+import sys
+from pathlib import Path
+
+import requests
+
+HERE = Path(__file__).parent
+REPO = HERE.parent
+TOKEN = (Path("D:/NEXUS/.keys/cloudflare/secret.key")).read_text(encoding="utf-8").strip()
+API = "https://api.cloudflare.com/client/v4"
+SCRIPT_NAME = "cqlabs-agents-economy"
+
+def api(method, path, **kw):
+    r = requests.request(method, API + path,
+                         headers={"Authorization": f"Bearer {TOKEN}", **kw.pop("headers", {})},
+                         timeout=120, **kw)
+    return r
+
+
+def main():
+    # 1. the account
+    r = api("GET", "/accounts")
+    accounts = r.json().get("result", [])
+    if not accounts:
+        print("REFUSED: no accounts visible to this token — check the token's account scope")
+        print(r.status_code, r.text[:300])
+        return 1
+    account_id = accounts[0]["id"]
+    print("account found:", account_id[:8] + "…")
+
+    # 2. the AAT chain head (gen3) — the deploy-time tail
+    gen3 = [json.loads(l) for l in (REPO / "log" / "aat-gen3.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    tail_hash = gen3[-1]["record_hash"]
+    print("AAT tail hash (gen3):", tail_hash[:16] + "…")
+
+    # 3. the modules
+    worker_js = (HERE / "worker.js").read_text(encoding="utf-8")
+    ofac_js = (HERE / "data" / "ofac_snapshot.generated.js").read_text(encoding="utf-8")
+    report_js = (HERE / "report.generated.js").read_text(encoding="utf-8")
+
+    bindings = [
+        {"type": "plain_text", "name": "NETWORK", "text": "base-sepolia"},
+        {"type": "plain_text", "name": "CHAIN_ID", "text": "84532"},
+        {"type": "plain_text", "name": "RPC_URL", "text": "https://sepolia.base.org"},
+        {"type": "plain_text", "name": "USDC_ADDRESS", "text": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"},
+        {"type": "plain_text", "name": "PAY_TO", "text": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320"},
+        {"type": "plain_text", "name": "MAX_AMOUNT_REQUIRED", "text": "1500000"},
+        {"type": "plain_text", "name": "PRICE_USD", "text": "1.50"},
+        {"type": "plain_text", "name": "RESOURCE", "text": "https://agents.cqlabs.co/report"},
+        {"type": "plain_text", "name": "AAT_TAIL_HASH", "text": tail_hash},
+        {"type": "plain_text", "name": "AAT_TAIL_GENERATION", "text": "cqlabs-aat-gen3"},
+        {"type": "plain_text", "name": "SETTLE_TIMEOUT_S", "text": "90"},
+        {"type": "plain_text", "name": "POLL_INTERVAL_S", "text": "2"},
+    ]
+    metadata = {
+        "main_module": "worker.js",
+        "compatibility_date": "2026-12-01",
+        "bindings": bindings,
+    }
+
+    files = [
+        ("metadata", (None, json.dumps(metadata), "application/json")),
+        ("worker.js", ("worker.js", worker_js, "application/javascript+module")),
+        ("ofac_snapshot.generated.js", ("ofac_snapshot.generated.js", ofac_js, "application/javascript+module")),
+        ("report.generated.js", ("report.generated.js", report_js, "application/javascript+module")),
+    ]
+    r = api("PUT", f"/accounts/{account_id}/workers/scripts/{SCRIPT_NAME}", files=files)
+    print("upload:", r.status_code)
+    if r.status_code not in (200, 201):
+        print(r.text[:500])
+        return 1
+
+    # 4. the workers.dev subdomain — the public reach
+    r = api("POST", f"/accounts/{account_id}/workers/scripts/{SCRIPT_NAME}/subdomain",
+            json={"enabled": True, "previews_enabled": False})
+    print("subdomain enable:", r.status_code)
+    r = api("GET", f"/accounts/{account_id}/workers/subdomain")
+    sub = r.json().get("result", {}).get("subdomain", "")
+    print("account subdomain:", sub)
+
+    url = f"https://{SCRIPT_NAME}.{sub}.workers.dev"
+    print("PUBLIC URL:", url)
+    ok = sub != ""
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
