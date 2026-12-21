@@ -11,6 +11,7 @@ Usage: python3 aat_build.py        # build + verify + write aat-gen1.jsonl
        python3 aat_build.py --check # verify existing aat-gen1.jsonl
 """
 import hashlib
+import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path

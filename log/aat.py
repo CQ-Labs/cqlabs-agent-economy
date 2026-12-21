@@ -167,7 +167,9 @@ def append(path: Path, session_id: str, action_type: str, action_detail: dict,
 def expected_tail_for(path: Path) -> str | None:
     """The splice target a generation's genesis must carry (§3.2): generation N
     splices generation N-1's head; generation 1 (and any file with no registered
-    prior) splices the legacy chain root."""
+    prior) splices the legacy chain root. BUILD-TIME target only (the parent's
+    current head) — verification uses splice_valid (the historical-membership
+    law), because append-only parents legitimately grow after a child's birth."""
     m = re.match(r"aat-gen(\d+)\.jsonl$", path.name)
     if m and int(m.group(1)) > 1:
         prev_path = path.parent / f"aat-gen{int(m.group(1)) - 1}.jsonl"
@@ -176,6 +178,26 @@ def expected_tail_for(path: Path) -> str | None:
             if prev_gen is not None:
                 return prev_gen["record_hash"]
     return legacy_tail()
+
+
+def splice_valid(path: Path, tail: str | None) -> bool:
+    """§3.2 verification law (historical splice): the genesis's tail_record_hash
+    must be a record that existed in the prior generation at splice time.
+    Append-only parents grow AFTER a child's genesis (a later suite's receipts),
+    and the on-chain anchor pins the historical head — so the checkable law is
+    MEMBERSHIP of the tail in the parent chain, never equality with the parent's
+    moving current head."""
+    if not tail:
+        return False
+    m = re.match(r"aat-gen(\d+)\.jsonl$", path.name)
+    if m and int(m.group(1)) > 1:
+        prev_path = path.parent / f"aat-gen{int(m.group(1)) - 1}.jsonl"
+        if not prev_path.exists():
+            return False
+        return any(r.get("record_hash") == tail
+                   for r in (json.loads(l) for l in prev_path.read_text(encoding="utf-8").splitlines() if l.strip()))
+    return any(e.get("hash") == tail
+               for e in (json.loads(l) for l in LEGACY.read_text(encoding="utf-8").splitlines() if l.strip()))
 
 
 def verify_generation(path: Path, quiet: bool = False) -> bool:
@@ -193,10 +215,9 @@ def verify_generation(path: Path, quiet: bool = False) -> bool:
         stored = e.pop("record_hash")
         if i == 0:
             tail = e.get("prior_generation_tail", {}).get("tail_record_hash")
-            expected = expected_tail_for(path)
-            if tail != expected:
+            if not splice_valid(path, tail):
                 if not quiet:
-                    print(f"SPLICE BROKEN: prior_generation_tail {tail} != expected prior head {expected}")
+                    print(f"SPLICE BROKEN: prior_generation_tail {tail} is not a record of the prior generation")
                 return False
         expect = hashlib.sha256(jcs(e)).hexdigest()
         if e["prev_hash"] != prev_hash or expect != stored:
@@ -206,8 +227,9 @@ def verify_generation(path: Path, quiet: bool = False) -> bool:
         prev_hash = stored
         head = stored
     if not quiet:
+        genesis_tail = lines[0].get("prior_generation_tail", {}).get("tail_record_hash") if lines else None
         print(f"AAT GENERATION VERIFIED — {len(lines)} records, head={head[:16]}…, "
-              f"spliced from prior head {expected_tail_for(path)[:16]}…")
+              f"spliced from prior-generation record {str(genesis_tail)[:16]}… (historical)")
     return True
 
 

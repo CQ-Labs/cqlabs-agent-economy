@@ -70,4 +70,4 @@ const brokenRes = await verifyAatChain(broken);
 check("AAT chain detects tampering", !brokenRes.ok, brokenRes.detail);
 
 console.log(`worker.test.js: ${pass}/${pass + fail} green`);
-process.exit(fail ? 1 : 0);
+process.exitCode = fail ? 1 : 0; // exit code without killing the host kernel

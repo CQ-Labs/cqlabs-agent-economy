@@ -18,6 +18,7 @@ REPO = HERE.parent
 TOKEN = (Path("D:/NEXUS/.keys/cloudflare/secret.key")).read_text(encoding="utf-8").strip()
 API = "https://api.cloudflare.com/client/v4"
 SCRIPT_NAME = "cqlabs-agents-economy"
+NS_TITLE = "cqlabs-agents-economy-STATE"  # the STATE KV namespace (PLAN §22 blocker 2)
 
 def api(method, path, **kw):
     r = requests.request(method, API + path,
@@ -42,6 +43,20 @@ def main():
     tail_hash = gen3[-1]["record_hash"]
     print("AAT tail hash (gen3):", tail_hash[:16] + "…")
 
+    # 2.5 the STATE KV namespace — payer-safety durable state. Idempotent:
+    # list first, create only if absent.
+    r = api("GET", f"/accounts/{account_id}/storage/kv/namespaces")
+    ns_list = r.json().get("result") or []
+    ns = next((n for n in ns_list if n.get("title") == NS_TITLE), None)
+    if not ns:
+        r = api("POST", f"/accounts/{account_id}/storage/kv/namespaces", json={"title": NS_TITLE})
+        if not r.json().get("success"):
+            print("REFUSED: STATE KV namespace create failed:", r.status_code, r.text[:300])
+            return 1
+        ns = r.json()["result"]
+    ns_id = ns["id"]
+    print("STATE KV namespace:", ns.get("title"), ns_id[:8] + "…")
+
     # 3. the modules
     worker_js = (HERE / "worker.js").read_text(encoding="utf-8")
     ofac_js = (HERE / "data" / "ofac_snapshot.generated.js").read_text(encoding="utf-8")
@@ -60,6 +75,7 @@ def main():
         {"type": "plain_text", "name": "AAT_TAIL_GENERATION", "text": "cqlabs-aat-gen3"},
         {"type": "plain_text", "name": "SETTLE_TIMEOUT_S", "text": "90"},
         {"type": "plain_text", "name": "POLL_INTERVAL_S", "text": "2"},
+        {"type": "kv_namespace", "name": "STATE", "namespace_id": ns_id},
     ]
     metadata = {
         "main_module": "worker.js",

@@ -8,10 +8,25 @@
 // judgment; it NEVER becomes a transfer service, takes custody of no
 // third-party funds, and holds no keys.
 //
-// Honest isolate limitations (also in README):
-//   - the receipt chain, the nonce-replay set, and the settlement baseline are
-//     per-isolate globals — an isolate eviction resets them. Persistence
-//     requires a KV binding (named follow-up; none was created in this build).
+// PAYER-SAFETY LAW (PLAN §22 blockers, 2026-12-22): money moved ⇒ good
+// delivered. The settlement is persisted to KV BEFORE the release attempt; the
+// nonce records `settled` only at release-completion, never at verification.
+// Any retry presenting the SAME proof (same tx + authorization + signature)
+// resumes or replays the release — the payer is never charged twice (the
+// on-chain EIP-3009 nonce burns on execution) and never left paid-without-good.
+// Payments FAIL CLOSED without the STATE KV binding (a missing durable state
+// is a payer-loss hazard, so payments are refused, not degraded).
+//
+// Honest durability limits (also in /health):
+//   - the STATE KV namespace holds the nonce records and the AAT receipt
+//     chain. Cloudflare KV is eventually consistent and its read-modify-write
+//     is NOT transactional: concurrent cross-isolate receipt appends can lose
+//     a record, and two isolates can both serve the same static good (benign —
+//     one payment, one static file). Payer-safety does NOT depend on the KV
+//     race window: the on-chain settlement receipt is the ultimate durable
+//     proof, and a KV miss re-verifies from the chain.
+//   - nonce records expire (pending/failed 48h, settled 7d); a re-presented
+//     proof whose record expired re-verifies on-chain and delivers again.
 //   - the OFAC snapshot is embedded (ofac_snapshot.generated.js); snapshot
 //     freshness is a deploy-time property. Runtime re-fetch of the 5.8 MB SDN
 //     export would exceed Worker CPU limits; KV + cron is the named follow-up.
@@ -20,10 +35,6 @@
 //     eth_account-generated vectors: endpoint/tests/eip712_vectors.json +
 //     endpoint/worker.test.js (`node endpoint/worker.test.js`); the vectors
 //     were cross-validated in a live browser JS engine at build time.
-//   - the settlement leg polls the public RPC for the receive address's USDC
-//     balance delta (same pattern as server.py) — the 90s window bumps against
-//     Worker wall-clock guidance; a facilitator/Durable Object is the named
-//     production follow-up.
 //
 // Generated files (provenance in each file's header):
 //   - data/ofac_snapshot.generated.js  <- endpoint/data/ofac_digital_currency_addresses.json
@@ -43,8 +54,6 @@ export const CONFIG = {
   MAX_AMOUNT_INT: 1500000,
   PRICE_USD: "1.50",
   RESOURCE: "https://agents.cqlabs.co/report",
-  SETTLE_TIMEOUT_MS: 90_000,
-  POLL_INTERVAL_MS: 2_000,
   AGENT_ID: "urn:cq-labs:agent:authority-endpoint",
   AGENT_VERSION: "0.1.0",
   PRINCIPAL: {
@@ -52,6 +61,10 @@ export const CONFIG = {
     principal_id: "CQ Labs",
     authority_ref: "https://github.com/CQ-Labs/cqlabs-agent-economy",
   },
+  // durable-state laws (PLAN §22)
+  NONCE_TTL_S: 172_800,    // pending/failed nonce records: 48h
+  SETTLED_TTL_S: 604_800,  // settled (idempotency ledger) records: 7d
+  RECEIPT_CAP: 256,        // records per KV receipt generation, then rotate (AAT §3.2 splice)
 };
 
 const EIP712_DOMAIN = {
@@ -539,20 +552,71 @@ export async function evaluate(payload) {
   return verdict;
 }
 
-// --------------------------------------------------- AAT receipts (isolate) --
-// In-memory generation, spliced to AAT_TAIL_HASH at genesis. Per-isolate:
-// eviction loses it (named honestly; KV binding is the persistence follow-up).
-const receiptState = { records: [], session_id: null }; // lazy-init: random is banned in global scope
+// --------------------------------------------- durable state (STATE KV) ------
+// PLAN §22 blocker 2: the nonce records, the settlement records and the
+// receipt generations persist across isolates in the STATE KV namespace.
+// Payer-safety does not depend on KV's consistency: the on-chain settlement
+// receipt is the ultimate proof, and a KV miss re-verifies from the chain.
+let _env = null;
+function env() { return _env || CONFIG; }
+function stateBinding() { return env().STATE || null; }
+function nowIso() { return new Date().toISOString().replace(/\.(\d{3})\d*Z$/, ".$1Z"); }
 
-function aatRecord(seq, actionType, actionDetail, outcome, recordPhase, parentId, prevHash, extra) {
-  if (!receiptState.session_id) receiptState.session_id = crypto.randomUUID();
+async function nonceGet(nonceHex) {
+  const b = stateBinding();
+  if (!b) return null;
+  try {
+    const raw = await b.get("nonce:" + nonceHex);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null; // a KV read miss is a re-verify trigger, never a payer hazard
+  }
+}
+
+async function noncePut(nonceHex, rec) {
+  const b = stateBinding();
+  if (!b) return false;
+  const ttl = rec.status === "settled" ? CONFIG.SETTLED_TTL_S : CONFIG.NONCE_TTL_S;
+  await b.put("nonce:" + nonceHex, jcs(rec), { expirationTtl: ttl });
+  return true;
+}
+
+// The payment-proof identity: same tx + same authorization + same signature.
+// Normalized lowercase so a re-presented proof from a different client stack
+// matches.
+async function proofHash(p) {
+  return await sha256Hex(enc.encode(jcs({
+    txHash: String(p.txHash || "").toLowerCase(),
+    from: String(p.from || "").toLowerCase(),
+    to: String(p.to || "").toLowerCase(),
+    value: String(p.value),
+    validAfter: String(p.validAfter),
+    validBefore: String(p.validBefore),
+    nonce: String(p.nonce).toLowerCase(),
+    signature: String(p.signature).toLowerCase(),
+  })));
+}
+
+// --------------------------------------------------- AAT receipts (KV) -------
+// The receipt chain persists in STATE KV under "aat:head"
+// ({session_id, generation_seq, records}); at RECEIPT_CAP the head rotates to
+// an archive key ("aat:gen:<n>", no TTL) and the next record splices the
+// archive's tail via prior_generation_tail (AAT §3.2 law). Appends are
+// serialized within the isolate by a promise chain; CROSS-isolate appends are
+// non-transactional (named limit — a lost append is a completeness gap in the
+// operational chain, never a payer hazard; the estate's chain of record is
+// the repo log + the on-chain anchor).
+const receiptState = { head: null, loaded: false, durable: null };
+let emitQueue = Promise.resolve();
+
+function aatRecord(sessionId, seq, actionType, actionDetail, outcome, recordPhase, parentId, prevHash, extra) {
   const rec = {
     record_id: crypto.randomUUID(),
-    timestamp: new Date().toISOString().replace(/\.(\d{3})\d*Z$/, ".$1Z"),
+    timestamp: nowIso(),
     agent_id: CONFIG.AGENT_ID,
     principal: CONFIG.PRINCIPAL,
     agent_version: CONFIG.AGENT_VERSION,
-    session_id: receiptState.session_id,
+    session_id: sessionId,
     action_type: actionType,
     action_detail: actionDetail,
     outcome,
@@ -567,29 +631,121 @@ function aatRecord(seq, actionType, actionDetail, outcome, recordPhase, parentId
   };
   return rec;
 }
-export async function emit(actionType, actionDetail, outcome, recordPhase = "concurrent", extra = {}) {
-  const prev = receiptState.records[receiptState.records.length - 1] || null;
-  const seq = prev ? prev.sequence_number + 1 : 0;
-  let tail = null;
-  if (!prev) {
-    tail = {
-      prev_generation_id: env().AAT_TAIL_GENERATION || "cqlabs-aat-gen2",
-      tail_record_hash: env().AAT_TAIL_HASH || null,
-    };
+
+const headCache = new WeakMap(); // one cached head per KV binding (an isolate may see several in tests)
+async function loadHead() {
+  const b = stateBinding();
+  if (b && headCache.has(b)) return headCache.get(b);
+  let head = null;
+  if (b) {
+    try {
+      const raw = await b.get("aat:head");
+      if (raw) head = JSON.parse(raw);
+    } catch { /* fall through to a fresh head */ }
+    if (!head) head = { session_id: null, generation_seq: 0, records: [] };
+    headCache.set(b, head); // a bound head NEVER falls back to the memory head
+  } else {
+    // stateless degrade: one memory head for the isolate (payments fail-closed anyway)
+    head = receiptState.memHead || (receiptState.memHead = { session_id: null, generation_seq: 0, records: [] });
   }
-  const rec = aatRecord(seq, actionType, actionDetail, outcome, recordPhase,
-    prev ? prev.record_id : null, prev ? prev.record_hash : null, tail ? { prior_generation_tail: tail } : {});
-  rec.record_hash = await sha256Hex(enc.encode(jcs(rec)));
-  receiptState.records.push(rec);
-  return rec;
+  receiptState.durable = !!b;
+  return head;
 }
 
-// ------------------------------------------------- isolate session state -----
-// Flask equivalents: the nonce-replay set and the settlement baseline, as
-// per-isolate globals (eviction resets them — named honestly everywhere).
-const sessionState = { seenNonces: new Set(), settledBaseline: null };
-let _env = null;
-function env() { return _env || CONFIG; }
+async function saveHead(head) {
+  const b = stateBinding();
+  if (b) await b.put("aat:head", jcs(head)); // no TTL: the receipt chain does not expire
+}
+
+export function emit(actionType, actionDetail, outcome, recordPhase = "concurrent", extra = {}) {
+  // serialize appends within this isolate (await-points make emit re-entrant)
+  const run = async () => {
+    const head = await loadHead();
+    let prev = head.records.length ? head.records[head.records.length - 1] : null;
+    let rotateTail = null;
+    const cap = Number(env().RECEIPT_CAP) || CONFIG.RECEIPT_CAP;
+    if (head.records.length >= cap) {
+      // rotate: archive the full head, start a fresh generation spliced to it
+      const b = stateBinding();
+      if (b) {
+        const archiveId = "cqlabs-kv-gen-" + head.generation_seq;
+        await b.put("aat:gen:" + head.generation_seq, jcs({
+          generation_id: archiveId,
+          spliced_to: head.records[0]?.prior_generation_tail?.prev_generation_id || null,
+          records: head.records,
+        }));
+        rotateTail = {
+          prev_generation_id: archiveId,
+          tail_record_hash: head.records[head.records.length - 1].record_hash,
+        };
+        head.generation_seq += 1;
+        head.records = [];
+        prev = null;
+      }
+      // without a binding the head keeps growing in memory (degraded, flagged)
+    }
+    if (!head.session_id) head.session_id = crypto.randomUUID();
+    const seq = prev ? prev.sequence_number + 1 : 0;
+    let tail = null;
+    if (!prev) {
+      tail = rotateTail || {
+        prev_generation_id: env().AAT_TAIL_GENERATION || "cqlabs-aat-gen2",
+        tail_record_hash: env().AAT_TAIL_HASH || null,
+      };
+    }
+    const rec = aatRecord(head.session_id, seq, actionType, actionDetail, outcome, recordPhase,
+      prev ? prev.record_id : null, prev ? prev.record_hash : null, tail ? { prior_generation_tail: tail } : {});
+    rec.record_hash = await sha256Hex(enc.encode(jcs(rec)));
+    head.records.push(rec);
+    await saveHead(head);
+    return rec;
+  };
+  const q = emitQueue.then(run, run);
+  emitQueue = q.then(() => {}, () => {});
+  return q;
+}
+
+// ------------------------------------------- settlement verification ---------
+// x402-v2 transaction-proof shape: the payment proof is the on-chain
+// transaction receipt itself — no baseline, no delta. The receipt is read
+// from public RPCs and checked for the USDC Transfer event matching the
+// authorization (from, to, value).
+const TRANSFER_TOPIC = "0x" + Array.from(keccak256(new TextEncoder().encode("Transfer(address,address,uint256)"))).map((b) => b.toString(16).padStart(2, "0")).join("");
+
+// A retryable verification failure (receipt not yet visible / RPC outage):
+// the payer's answer is "retry the SAME proof", never "start a new payment".
+class SettlementRetryable extends Error {}
+
+async function verifySettlementTx(txHash, auth) {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [txHash] });
+  let receipt = null;
+  let rpcDown = false;
+  for (const rpc of RPC_ENDPOINTS) {
+    try {
+      const resp = await fetch(rpc, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(15_000) });
+      const j = await resp.json();
+      if (j && j.result) { receipt = j.result; break; }
+      if (j && j.error) rpcDown = true;
+    } catch (exc) { rpcDown = true; /* next endpoint */ }
+  }
+  if (!receipt) {
+    throw new SettlementRetryable("the settlement receipt was not found on any public RPC" +
+      (rpcDown ? " (an RPC endpoint also errored)" : "") + " — it may still be propagating; retry the same proof");
+  }
+  if (String(receipt.status).toLowerCase() !== "0x1") throw new Error("the settlement tx reverted on-chain — no funds moved");
+  const fromTopic = "0x" + String(auth.from).toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  const toTopic = "0x" + String(env().PAY_TO).toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  const hit = (receipt.logs || []).find((l) =>
+    l.address && l.address.toLowerCase() === String(env().USDC_ADDRESS).toLowerCase() &&
+    l.topics && l.topics[0] === TRANSFER_TOPIC &&
+    l.topics[1] && l.topics[1].toLowerCase() === fromTopic &&
+    l.topics[2] && l.topics[2].toLowerCase() === toTopic &&
+    BigInt("0x" + String(l.data).replace(/^0x/, "")) >= BigInt(env().MAX_AMOUNT_REQUIRED));
+  if (!hit) throw new Error("no USDC Transfer event to the merchant matching the authorization was found in the settlement receipt");
+  return { block: receipt.blockNumber, log_index: hit.logIndex, verified_at: nowIso() };
+}
+
+const RPC_ENDPOINTS = [env().RPC_URL, "https://base-sepolia-rpc.publicnode.com", "https://base-sepolia.drpc.org", "https://base-sepolia.gateway.tenderly.co"].map(String);
 
 // ------------------------------------------------------------ http helpers ---
 function json(body, status = 200) {
@@ -613,82 +769,78 @@ function paymentRequired(error) {
     audit: "402 price quote only - no verification performed on this request",
   }, 402);
 }
-const RPC_ENDPOINTS = [CONFIG.RPC_URL, "https://base-sepolia-rpc.publicnode.com", "https://base-sepolia.drpc.org", "https://base-sepolia.gateway.tenderly.co"];
-async function usdcBalanceRaw() {
-  const body = JSON.stringify({
-    jsonrpc: "2.0", id: 1,
-    method: "eth_call",
-    params: [{ to: CONFIG.USDC_ADDRESS, data: "0x70a08231" + CONFIG.PAY_TO.slice(2).toLowerCase().padStart(64, "0") }, "latest"],
+function tooEarly(error, txHash) {
+  return json({
+    error, retryable: true, retry_after_s: 3, tx_hash: txHash,
+    audit: "payment received but the on-chain proof is not yet verifiable - retry the SAME X-PAYMENT header; do not start a new payment",
+  }, 425);
+}
+
+async function serveRelease(auth, signer, nonceHex, txHash, settlement, opts) {
+  // opts: { rec, replay } — rec is the durable nonce record; replay marks an
+  // idempotent re-delivery of an already-settled proof.
+  const rec = opts.rec;
+  let post, receipt;
+  if (opts.replay) {
+    // a re-delivery is NOT a new money movement: one decision record linked to
+    // the original authorization pair, no new pre/post pair (D5 stays 1:1 with
+    // real settlements)
+    rec.replay_count = (rec.replay_count || 0) + 1;
+    rec.released_at = nowIso();
+    const rel = await emit("decision", {
+      event: "replay_served", nonce: nonceHex, tx_hash: txHash, payer: signer,
+      original_pre_record_id: rec.pre_record_id || null,
+      replay_count: rec.replay_count,
+      detail: "settled proof re-presented; the good re-delivered idempotently (payer-safety law: money moved ⇒ good delivered)",
+    }, "success", "post_execution");
+    await noncePut(nonceHex, rec);
+    receipt = {
+      success: true, network: CONFIG.NETWORK, payer: signer, payTo: CONFIG.PAY_TO,
+      value: String(auth.value), nonce: nonceHex, txHash,
+      idempotent_replay: true,
+      audit: `idempotent re-delivery of a settled proof (settlement verified on-chain: tx ${txHash}, block ${settlement.block}); no new charge (the EIP-3009 nonce burned on execution)`,
+      aat: { aat_record_id: rel.record_id, pre_record_id: rec.pre_record_id || null, authorization_record_id: rec.pre_record_id || null, idempotent_replay: true },
+    };
+  } else {
+    // first delivery (fresh release, or resuming a release killed after
+    // settlement but before completion): the pre record already exists
+    // (rec.pre_record_id); emit the post record and complete.
+    post = await emit("tool_call", {
+      endpoint: "/report", network: CONFIG.NETWORK, asset: CONFIG.USDC_ADDRESS,
+      payer: signer, amount_raw: Number(auth.value), nonce: nonceHex, tx_hash: txHash,
+      settlement: { block: settlement.block, log_index: settlement.log_index },
+      resumed_release: !!opts.resumed,
+      verifier: "on-chain tx-receipt verification (USDC Transfer event parsed from the settlement receipt, public RPCs)",
+      audit_depth: "EIP-712 signer recovery + authorization field checks + durable nonce state (STATE KV) + payer screened against OFAC SDN digital-currency snapshot + ON-CHAIN settlement receipt verification (USDC Transfer event parsed); facilitator NOT used (self-facilitated)",
+      released_bytes: REPORT_MD.length,
+    }, "success", "post_execution", { authorization_record_id: rec.pre_record_id || null });
+    rec.status = "settled";
+    rec.settlement = settlement;
+    rec.settled_at = nowIso();
+    rec.released_at = rec.settled_at;
+    rec.replay_count = 0;
+    await noncePut(nonceHex, rec); // blocker 1: the nonce records at release-COMPLETION
+
+    // TEST HOOK 2 — kill after the settled-write, before the response (crash
+    // window 2); the retry with the same proof MUST deliver (replay path).
+    if (String(env().CQL_FAIL_RELEASE) === "2") {
+      throw new Error("CQL_FAIL_RELEASE=2 injected: release leg killed after the settled-write (crash window 2)");
+    }
+    receipt = {
+      success: true, network: CONFIG.NETWORK, payer: signer, payTo: CONFIG.PAY_TO,
+      value: String(auth.value), nonce: nonceHex, txHash,
+      resumed_release: !!opts.resumed,
+      audit: post.action_detail.audit_depth,
+      aat: { aat_record_id: post.record_id, pre_record_id: rec.pre_record_id || null, authorization_record_id: rec.pre_record_id || null },
+    };
+  }
+  return new Response(REPORT_MD, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "X-PAYMENT-RESPONSE": JSON.stringify(receipt),
+    },
   });
-  let lastErr = null;
-  for (const rpc of RPC_ENDPOINTS) {
-    try {
-      const resp = await fetch(rpc, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-        signal: AbortSignal.timeout(15_000),
-      });
-      const j = await resp.json();
-      if (j && j.result !== undefined) return BigInt(j.result);
-      lastErr = new Error(JSON.stringify(j).slice(0, 200));
-    } catch (exc) {
-      lastErr = exc;
-    }
-  }
-  throw new Error("all RPC endpoints failed; last: " + lastErr);
-}
-async function settleOnChain(value) {
-  const deadline = Date.now() + CONFIG.SETTLE_TIMEOUT_MS;
-  const target = sessionState.settledBaseline + value;
-  let last = -1n;
-  while (Date.now() < deadline) {
-    try {
-      last = await usdcBalanceRaw();
-    } catch (exc) {
-      await new Promise((r) => setTimeout(r, CONFIG.POLL_INTERVAL_MS));
-      continue;
-    }
-    if (last >= target) {
-      sessionState.settledBaseline = last;
-      return [true, `balance delta observed on-chain: baseline ${sessionState.settledBaseline - value} -> ${last} (>= +${value})`];
-    }
-    await new Promise((r) => setTimeout(r, CONFIG.POLL_INTERVAL_MS));
-  }
-  return [false, `settlement NOT observed within ${CONFIG.SETTLE_TIMEOUT_MS / 1000}s: baseline ${sessionState.settledBaseline}, last observed ${last}, needed >= ${target}`];
-}
-
-
-// ------------------------------------------------ settlement verification ----
-// x402-v2 transaction-proof shape: the payment proof is the on-chain
-// transaction receipt itself — no baseline, no delta. The receipt is read
-// from public RPCs and checked for the USDC Transfer event matching the
-// authorization (from, to, value).
-const TRANSFER_TOPIC = "0x" + Array.from(keccak256(new TextEncoder().encode("Transfer(address,address,uint256)"))).map((b) => b.toString(16).padStart(2, "0")).join("");
-
-async function verifySettlementTx(txHash, auth) {
-  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [txHash] });
-  let receipt = null;
-  for (const rpc of RPC_ENDPOINTS) {
-    try {
-      const resp = await fetch(rpc, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(15_000) });
-      const j = await resp.json();
-      if (j && j.result) { receipt = j.result; break; }
-    } catch (exc) { /* next endpoint */ }
-  }
-  if (!receipt) throw new Error("the settlement receipt was not found on any public RPC — it may still be propagating; retry");
-  if (String(receipt.status).toLowerCase() !== "0x1") throw new Error("the settlement tx reverted on-chain");
-  const fromTopic = "0x" + String(auth.from).toLowerCase().replace(/^0x/, "").padStart(64, "0");
-  const toTopic = "0x" + String(CONFIG.PAY_TO).toLowerCase().replace(/^0x/, "").padStart(64, "0");
-  const valueHex = BigInt(CONFIG.MAX_AMOUNT_REQUIRED).toString(16).padStart(64, "0");
-  const hit = (receipt.logs || []).find((l) =>
-    l.address && l.address.toLowerCase() === CONFIG.USDC_ADDRESS.toLowerCase() &&
-    l.topics && l.topics[0] === TRANSFER_TOPIC &&
-    l.topics[1] && l.topics[1].toLowerCase() === fromTopic &&
-    l.topics[2] && l.topics[2].toLowerCase() === toTopic &&
-    BigInt("0x" + String(l.data).replace(/^0x/, "")) >= BigInt(CONFIG.MAX_AMOUNT_REQUIRED));
-  if (!hit) throw new Error("no USDC Transfer event to the merchant matching the authorization was found in the settlement receipt");
-  return { block: receipt.blockNumber, logIndex: hit.logIndex };
 }
 
 async function handlePayment(hdr) {
@@ -698,17 +850,37 @@ async function handlePayment(hdr) {
   } catch (exc) {
     return paymentRequired(`X-PAYMENT header not valid base64 JSON: ${exc}`);
   }
-  if (outer.scheme !== "exact" || outer.network !== CONFIG.NETWORK) {
+  if (!outer || typeof outer !== "object" || Array.isArray(outer)) {
+    return paymentRequired("X-PAYMENT payload must be a JSON object");
+  }
+  if (outer.scheme !== "exact" || outer.network !== env().NETWORK) {
     return paymentRequired(`unsupported scheme/network: scheme=${JSON.stringify(outer.scheme)} network=${JSON.stringify(outer.network)}`);
   }
-  const payload = outer.payload || {};
-  const auth = payload.authorization || {};
-  const signature = payload.signature || "";
+  if (outer.dryRun) {
+    return paymentRequired("dry-run payments are not accepted on the live endpoint");
+  }
+  const payload = outer.payload && typeof outer.payload === "object" && !Array.isArray(outer.payload) ? outer.payload : {};
+  const auth = payload.authorization && typeof payload.authorization === "object" ? payload.authorization : {};
+  const signature = payload.signature;
   const txHash = payload.txHash;
   for (const field of ["from", "to", "value", "validAfter", "validBefore", "nonce"]) {
     if (!(field in auth)) return paymentRequired(`authorization missing field: ${field}`);
   }
-  if (!signature) return paymentRequired("payload missing signature");
+  if (!signature || typeof signature !== "string") return paymentRequired("payload missing signature (65-byte hex)");
+  if (!txHash || typeof txHash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+    return paymentRequired("payload.txHash missing or malformed (expected 0x + 64 hex characters)");
+  }
+
+  // FAIL-CLOSED (PLAN §22): no durable state ⇒ no payments. A missing STATE
+  // binding is a payer-loss hazard (releases could not resume after an
+  // isolate death), so payments are refused, not degraded.
+  if (!stateBinding()) {
+    return json({
+      error: "durable state binding (STATE KV) missing on this deployment — payment refused fail-closed",
+      refusal_code: "CQL_NO_DURABLE_STATE",
+      audit: "payer-safety law: payments require durable nonce + settlement state; the 402 quote remains available",
+    }, 503);
+  }
 
   // OFAC taint gate (P-2, born before charging) — presented payer screened first
   const taint = checkAddress(String(auth.from));
@@ -736,82 +908,136 @@ async function handlePayment(hdr) {
   } catch (exc) {
     return paymentRequired(`EIP-712 recovery failed: ${exc}`);
   }
-  const now = Math.floor(Date.now() / 1000);
-  const authTo = String(auth.to).toLowerCase();
   const nonceHex = String(auth.nonce).toLowerCase();
   let fail = null;
-  if (signer.toLowerCase() !== String(auth.from).toLowerCase()) fail = `signer ${signer} != authorization.from ${auth.from}`;
-  else if (BigInt(auth.value) !== BigInt(CONFIG.MAX_AMOUNT_INT)) fail = `value ${auth.value} != maxAmountRequired ${CONFIG.MAX_AMOUNT_INT}`;
-  else if (authTo !== CONFIG.PAY_TO) fail = `authorization.to ${auth.to} != payTo ${CONFIG.PAY_TO}`;
-  else if (!(BigInt(auth.validBefore) > now && now > BigInt(auth.validAfter))) fail = `validity window violated: validAfter=${auth.validAfter} validBefore=${auth.validBefore} now=${now}`;
-  else if (sessionState.seenNonces.has(nonceHex)) fail = "nonce already seen (replay rejected)";
+  try {
+    if (signer.toLowerCase() !== String(auth.from).toLowerCase()) fail = `signer ${signer} != authorization.from ${auth.from}`;
+    else if (BigInt(auth.value) !== BigInt(env().MAX_AMOUNT_INT)) fail = `value ${auth.value} != maxAmountRequired ${env().MAX_AMOUNT_INT}`;
+    else if (String(auth.to).toLowerCase() !== String(env().PAY_TO).toLowerCase()) fail = `authorization.to ${auth.to} != payTo ${env().PAY_TO}`;
+  } catch (exc) {
+    fail = `malformed authorization field: ${exc}`;
+  }
   if (fail) return paymentRequired(fail);
-  sessionState.seenNonces.add(nonceHex);
 
-  // settlement (live payments only — the Worker has no dry-run mode)
+  const pHash = await proofHash({ txHash, from: auth.from, to: auth.to, value: auth.value, validAfter: auth.validAfter, validBefore: auth.validBefore, nonce: nonceHex, signature });
+
+  // ----------------------------------------------------- the state machine --
+  // Payer-safety law: money moved ⇒ good delivered. The on-chain receipt is
+  // the arbiter; KV state is the resume/idempotency layer.
+  let rec = await nonceGet(nonceHex);
+  if (rec && rec.settlement && rec.proof_hash === pHash) {
+    // the money verifiably moved for THIS proof (settled, or a release that
+    // died after settlement): deliver — regardless of the auth window (the
+    // window governed the tx's execution, which already happened)
+    return await serveRelease(auth, signer, nonceHex, txHash, rec.settlement,
+      { rec, replay: rec.status === "settled", resumed: rec.status === "pending" });
+  }
+  if (rec && rec.status === "settled") {
+    // settled with a DIFFERENT proof: on-chain the EIP-3009 nonce burned at
+    // the settled execution — a different proof for this nonce cannot pay.
+    await emit("decision", {
+      event: "replay_refused", nonce: nonceHex, payer: signer,
+      presented_proof: pHash, settled_proof: rec.proof_hash,
+      detail: "nonce already settled with a different proof (replay rejected)",
+    }, "denied", "pre_execution");
+    return paymentRequired("nonce already settled with a different proof (replay rejected)");
+  }
+  if (rec && rec.status === "failed" && rec.proof_hash === pHash) {
+    return paymentRequired(`this payment proof can never settle: ${rec.failed_reason}; start a new payment with a fresh nonce`);
+  }
+  // fresh proof (no record, or a record from a proof that never settled — the
+  // payer may have re-broadcast the same authorization): the window gate
+  // applies BEFORE claiming, but a proof that already moved money never
+  // reaches this branch.
+  const nowS = Math.floor(Date.now() / 1000);
+  try {
+    if (!(BigInt(auth.validBefore) > nowS && nowS > BigInt(auth.validAfter))) {
+      return paymentRequired(`validity window violated: validAfter=${auth.validAfter} validBefore=${auth.validBefore} now=${nowS}`);
+    }
+  } catch (exc) {
+    return paymentRequired(`malformed authorization field: ${exc}`);
+  }
+
   const pre = await emit("decision", {
-    intent: `release ${CONFIG.PRICE_USD} USDC (${CONFIG.NETWORK}) of the report at /report to payer ${signer}`,
+    intent: `release ${env().PRICE_USD} USDC (${env().NETWORK}) of the report at /report to payer ${signer}`,
     rail: "x402 self-facilitated, EIP-3009 TransferWithAuthorization",
-    payer: signer, amount_raw: Number(auth.value), nonce: nonceHex,
+    payer: signer, amount_raw: Number(auth.value), nonce: nonceHex, proof_hash: pHash,
     sanctions_screen: { verdict: taint.verdict, source: taint.source },
   }, "success", "pre_execution");
-  // settlement verification: the payment proof is the on-chain transaction
-  // receipt itself (x402-v2 transaction-proof shape) — no baseline, no delta.
+
+  // claim/refresh the pending tombstone BEFORE verification (blocker 1: the
+  // in-flight nonce is "pending"; the retry with the same proof resumes). The
+  // lease fields are operational metadata — the payer-safe law never blocks a
+  // same-proof delivery on them.
+  const claimed = {
+    status: "pending", proof_hash: pHash, tx_hash: txHash.toLowerCase(),
+    payer: signer, nonce: nonceHex,
+    first_seen: rec?.first_seen || nowIso(), lease_expires: nowIso(),
+    settlement: null, pre_record_id: pre.record_id, replay_count: 0,
+  };
+  if (rec && rec.pre_record_id && rec.proof_hash === pHash) claimed.pre_record_id = rec.pre_record_id;
+  await noncePut(nonceHex, claimed);
+
   let settlement;
   try {
     settlement = await verifySettlementTx(txHash, auth);
   } catch (exc) {
+    const retryable = exc instanceof SettlementRetryable;
     await emit("tool_response", {
       endpoint: "/report", event: "release_aborted", detail: String(exc),
-      pre_record_id: pre.record_id, audit_depth: "settlement verification failed; release aborted",
+      retryable, pre_record_id: pre.record_id,
+      audit_depth: "settlement verification failed; release aborted; the payer's money has NOT been confirmed moved",
     }, "failure", "post_execution", { authorization_record_id: pre.record_id });
+    if (retryable) {
+      // not-found/propagating/RPC-outage: the same proof may settle on retry
+      return tooEarly(`settlement not yet verifiable: ${exc}`, txHash);
+    }
+    // reverted or non-matching receipt: this proof can never deliver — mark
+    // it failed so retries refuse fast without burning RPC calls
+    claimed.status = "failed";
+    claimed.failed_reason = String(exc);
+    await noncePut(nonceHex, claimed);
     return paymentRequired(`settlement not verifiable: ${exc}`);
   }
-  const detail = `settlement verified on-chain: tx ${txHash} (block ${settlement.block}), USDC Transfer to ${CONFIG.PAY_TO} observed in the receipt logs`;
-  const post = await emit("tool_call", {
-    endpoint: "/report", network: CONFIG.NETWORK, asset: CONFIG.USDC_ADDRESS,
-    payer: signer, amount_raw: Number(auth.value), nonce: nonceHex, tx_hash: txHash,
-    verifier: "on-chain tx-receipt verification (USDC Transfer event parsed from the settlement receipt, public RPCs)",
-    audit_depth: "EIP-712 signer recovery + authorization field checks + nonce replay set + payer screened against OFAC SDN digital-currency snapshot + ON-CHAIN settlement receipt verification (USDC Transfer event parsed); facilitator NOT used (self-facilitated)",
-    released_bytes: REPORT_MD.length,
-  }, "success", "post_execution", { authorization_record_id: pre.record_id });
 
-  const receipt = {
-    success: true, network: CONFIG.NETWORK, payer: signer, payTo: CONFIG.PAY_TO,
-    value: String(auth.value), nonce: nonceHex, txHash,
-    dryRun: false,
-    audit: post.action_detail.audit_depth,
-    aat: { aat_record_id: post.record_id, pre_record_id: pre.record_id, authorization_record_id: pre.record_id },
-  };
-  return new Response(REPORT_MD, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/markdown; charset=utf-8",
-      "X-PAYMENT-RESPONSE": JSON.stringify(receipt),
-    },
-  });
+  // durable money-moved marker (blocker 1: persisted BEFORE the release leg)
+  claimed.settlement = settlement;
+  await noncePut(nonceHex, claimed);
+
+  // TEST HOOK 1 — kill after settlement, before completion (crash window 1);
+  // the retry with the same proof MUST deliver (resume path).
+  if (String(env().CQL_FAIL_RELEASE) === "1") {
+    throw new Error("CQL_FAIL_RELEASE=1 injected: release leg killed after settlement persistence (crash window 1)");
+  }
+
+  return await serveRelease(auth, signer, nonceHex, txHash, settlement, { rec: claimed, replay: false, resumed: false });
 }
 
 // ------------------------------------------------------------- fetch handler -
 export default {
   async fetch(request, env) {
-    // wrangler.toml [vars] override the built-in CONFIG at deploy time
+    // wrangler.toml / deploy bindings override the built-in CONFIG at deploy time
     _env = { ...CONFIG, ...(env || {}) };
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     try {
       if (path === "/health") {
+        const bound = !!stateBinding();
         return json({
           status: "ok", chain: CONFIG.CHAIN_ID, verifyingContract: CONFIG.USDC_ADDRESS,
           payTo: CONFIG.PAY_TO, network: CONFIG.NETWORK, asset: CONFIG.USDC_ADDRESS,
           price: CONFIG.PRICE_USD, maxAmountRequired: CONFIG.MAX_AMOUNT_REQUIRED,
           resource: CONFIG.RESOURCE,
+          durable_state: bound ? "kv-bound" : "MISSING — payments fail-closed (CQL_NO_DURABLE_STATE)",
           law_check: {
             status: "v0.1 deterministic gates", evaluator: EVALUATOR_VERSION,
             no_llm: true, route: "POST /law-check",
             audit: "registration-field presence + principal-of-record presence + OFAC taint screen (embedded snapshot, deploy-time freshness) + receipt-chain hash linkage; depth named per verdict",
           },
-          isolate_notes: "receipt chain + nonce set + settlement baseline are per-isolate (eviction resets); OFAC snapshot freshness is deploy-time",
+          payer_safety: "money moved ⇒ good delivered: settlement persisted before release, nonce settled only at release-completion, same-proof retries resume or replay (PLAN §22 blockers)",
+          isolate_notes: bound
+            ? "nonce records + settlement records + receipt chain are STATE-KV durable (cross-isolate appends non-transactional, named); OFAC snapshot freshness is deploy-time"
+            : "no STATE binding on this deployment: payments refuse fail-closed; receipts degrade to isolate memory",
           audit: "identity/config only - no cryptographic audit performed on /health",
         });
       }

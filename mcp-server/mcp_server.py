@@ -134,13 +134,16 @@ def verify_legacy_chain(recs) -> dict:
 
 def verify_aat_chain(recs) -> dict:
     """log/aat_build.py check() logic, per-record, on in-memory records:
-    prev_hash(N) = hex(SHA-256(JCS(record(N-1)))); genesis splices to the
-    legacy chain tail via prior_generation_tail."""
+    prev_hash(N) = hex(SHA-256(JCS(record(N-1)))); genesis splices to a record
+    of the legacy chain via prior_generation_tail. The splice check is
+    HISTORICAL MEMBERSHIP (the tail must be a legacy record at splice time) —
+    the append-only legacy chain legitimately grows afterwards, and the
+    on-chain anchor pins the historical head."""
     errors = []
     prev_hash = None
     head = None
-    legacy_tail = (verify_legacy_chain(read_jsonl(LOG_DIR / "receipts.jsonl")[0]).get("head")
-                   if (LOG_DIR / "receipts.jsonl").is_file() else None)
+    legacy_hashes = ({e.get("hash") for e in read_jsonl(LOG_DIR / "receipts.jsonl")[0]}
+                     if (LOG_DIR / "receipts.jsonl").is_file() else set())
     for i, e in enumerate(recs):
         if e is None:
             errors.append("unparseable line in AAT generation")
@@ -151,10 +154,10 @@ def verify_aat_chain(recs) -> dict:
         expect = hashlib.sha256(jcs(body)).hexdigest()
         if e.get("prev_hash") != prev_hash or expect != stored:
             errors.append(f"hash broken at sequence {e.get('sequence_number')}")
-        if i == 0 and legacy_tail is not None:
+        if i == 0 and legacy_hashes:
             tail = (e.get("prior_generation_tail") or {}).get("tail_record_hash")
-            if tail != legacy_tail:
-                errors.append(f"splice broken: prior_generation_tail {str(tail)[:16]}… != legacy head {str(legacy_tail)[:16]}…")
+            if tail not in legacy_hashes:
+                errors.append(f"splice broken: prior_generation_tail {str(tail)[:16]}… is not a legacy-chain record")
         prev_hash = stored
         head = stored
     return {"chain": "aat-gen1", "verified": not errors and bool(recs), "entries": len(recs),

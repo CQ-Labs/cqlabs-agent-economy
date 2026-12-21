@@ -229,7 +229,7 @@ def main() -> int:
         signed_tx = acct.sign_transaction(tx)
         raw = getattr(signed_tx, "raw_transaction", None) or getattr(signed_tx, "rawTransaction")
         tx_hash = w3.eth.send_raw_transaction(raw)
-        tx_hash_str = HexBytes(tx_hash).hex()
+        tx_hash_str = "0x" + bytes(tx_hash).hex()  # this venv's HexBytes.hex() drops the 0x prefix
         log(f"broadcast: transferWithAuthorization sent, txHash={tx_hash_str}")
         receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=120, poll_latency=1)
         if receipt.status != 1:

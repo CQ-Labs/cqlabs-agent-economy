@@ -187,7 +187,8 @@ def main() -> int:
         chain_check = next((c2 for c2 in r["checks"] if c2["check"] == "receipt_chain_verified"), {})
         check("verify_agent verifies presented receipt chain", r["verdict_class"] == "pass" and chain_check.get("status") == "pass",
               f"verdict={r['verdict_class']}, chain={chain_check.get('status')}")
-        check("verify_agent chain check reports entry count", "15 entries" in chain_check.get("detail", ""),
+        legacy_entries = len([l for l in (ROOT / "log" / "receipts.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()])
+        check("verify_agent chain check reports the live entry count", f"{legacy_entries} entries" in chain_check.get("detail", ""),
               chain_check.get("detail", "")[:120])
 
         # ---- notarize_content: valid anchor ----
@@ -208,8 +209,8 @@ def main() -> int:
 
         # ---- lookup_receipts: all ----
         r = c.call_tool("lookup_receipts", {"query": "all"})
-        check("lookup all returns 20 receipts",
-              r["counts"]["legacy"] == 15 and r["counts"]["aat_gen1"] == 5,
+        check("lookup all returns every receipt",
+              r["counts"]["legacy"] == legacy_entries and r["counts"]["aat_gen1"] == 5,
               f"legacy={r['counts']['legacy']}, aat={r['counts']['aat_gen1']}")
         cvt = r["chain_verification_at_query_time"]
         check("lookup verifies chains at query time",
