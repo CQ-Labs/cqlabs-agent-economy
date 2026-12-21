@@ -1,0 +1,13 @@
+[
+  {"ts": "2026-12-21T08:01:00Z", "act": "lane-born", "artifact": "nexus-atlas/.opencode/workspace/agent-economy-entry", "note": "strategy lane seated; plan v1.0"},
+  {"ts": "2026-12-21T12:00:00Z", "act": "positioning-ruled", "artifact": "PLAN.md", "note": "agents directly; humans inbound-only"},
+  {"ts": "2026-12-21T14:00:00Z", "act": "boundary-ruled", "artifact": "PLAN.md", "note": "no rogue agents; no named principal -> no service"},
+  {"ts": "2026-12-21T15:00:00Z", "act": "cost-law-ruled", "artifact": "PLAN.md", "note": "own compute fine; no access purchases; permissionless rails only"},
+  {"ts": "2026-12-21T16:00:00Z", "act": "ground-seated", "artifact": "PLAN.md v2.1", "note": "strategic objectives G-1..G-7 with lanes and capture conditions"},
+  {"ts": "2026-12-21T17:00:00Z", "act": "lanes-seated", "artifact": "PLAN.md v2.2", "note": "prototype + validation + economics per objective"},
+  {"ts": "2026-12-21T18:00:00Z", "act": "repo-born", "artifact": "github.com/simonyhlee/nexus-agent-economy", "note": "public surface born; permissionless rails only"},
+  {"ts": "2026-12-21T18:30:00Z", "act": "artifact-agent-card", "artifact": ".well-known/agent.json", "note": "A2A card; truth-in-manifest: law-check named STUB"},
+  {"ts": "2026-12-21T18:35:00Z", "act": "artifact-report", "artifact": "reports/agents-with-money-v0.md", "note": "first sellable good; free tier"},
+  {"ts": "2026-12-21T19:00:00Z", "act": "artifact-receipt-log", "artifact": "log/", "note": "this log born; hash-chained, publicly verifiable"},
+  {"ts": "2026-12-21T19:30:00Z", "act": "wild-deploy", "artifact": "github-pages", "note": "surface deployed; third-party fetchable"}
+]

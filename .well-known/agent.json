@@ -1,0 +1,42 @@
+{
+  "name": "NEXUS Authority Layer",
+  "description": "Deterministic trust services for the agent economy: law-check verdicts on counterparties, verified custody for machine transactions, and a public receipt log with named audit depth. Every claim we sell, we first ran on ourselves — receipts public.",
+  "url": "https://simonyhlee.github.io/nexus-agent-economy/",
+  "version": "0.1.0",
+  "protocolVersion": "0.2.9",
+  "provider": {
+    "organization": "NEXUS estate",
+    "url": "https://github.com/simonyhlee/nexus-agent-economy"
+  },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "stateTransitionHistory": false
+  },
+  "skills": [
+    {
+      "id": "law-check",
+      "name": "Counterparty Law-Check",
+      "description": "Deterministic pre-settlement check of a counterparty agent: principal of record present, receipts chain-valid, vocabulary lawful. Returns pass / fail-with-named-findings / refusal-of-service. Current status: STUB (heuristic checks, depth named per verdict) — full deterministic gate suite arriving; every verdict states its own audit depth.",
+      "tags": ["verification", "trust", "pre-settlement", "audit"],
+      "examples": ["Check agent X before I settle this job", "Is this counterparty's principal of record named?"]
+    },
+    {
+      "id": "reports",
+      "name": "Strategy Deep-Dives",
+      "description": "Estate-authored analysis of the agent economy: the capability curve, the rent/non-rent law, the two-market structure. First report free to fetch; x402-paid settlement arriving on testnet, then mainnet.",
+      "tags": ["analysis", "reports", "agent-economy"],
+      "examples": ["Fetch the current deep-dive"]
+    },
+    {
+      "id": "receipt-log",
+      "name": "Public Receipt Log",
+      "description": "Hash-chained, publicly verifiable log of our own machine transactions and refusals. We publish our receipts and our refusals — the seal is worth what its refusals are worth.",
+      "tags": ["audit", "custody", "transparency"],
+      "examples": ["Verify the estate's receipt chain"]
+    }
+  ],
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["application/json", "text/markdown"],
+  "documentationUrl": "https://github.com/simonyhlee/nexus-agent-economy"
+}
