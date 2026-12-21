@@ -1,0 +1,41 @@
+# wrangler.toml — CQ Labs authority endpoint, Cloudflare Workers package
+# (evaluator v0.1, the D1-D8 deterministic build)
+#
+# DEPLOY IS PRIME'S HAND-GATE: this file ships ready-to-deploy but NOTHING is
+# deployed from this build. No `wrangler login`, no `wrangler deploy`, no
+# account creation happened here ($0-spend law). To deploy (rung 2):
+#   1. `wrangler login` (PRIME's own account, interactively)
+#   2. set AAT_TAIL_HASH below to the current chain head:
+#      python -I log/aat.py --check log/aat-gen2.jsonl   (prints the head)
+#   3. `wrangler deploy` from endpoint/
+#
+# Honest Worker-isolate notes (see README.md, "Cloudflare Worker notes"):
+#   - receipt chain + nonce set + settlement baseline are per-isolate globals;
+#     isolate eviction loses them. Persistence needs a KV binding (named in
+#     README; NOT bound here — no namespace was created in this build).
+#   - the OFAC snapshot is embedded at package time (endpoint/data/ofac_snapshot.generated.js):
+#     freshness is a DEPLOY-TIME property in v0.1. Runtime re-fetch of the
+#     5.8 MB SDN export would blow Worker CPU limits; a KV+cron refresh is the
+#     named follow-up.
+
+name = "cqlabs-agents-economy"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+NETWORK = "base-sepolia"
+CHAIN_ID = 84532
+RPC_URL = "https://sepolia.base.org"
+# USDC (Base Sepolia FiatToken proxy, 6 decimals) - verified on-chain 2026-12-21
+USDC_ADDRESS = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+# CQ Labs receive wallet (public address; keys never live in this repo)
+PAY_TO = "0xeDCA4915a753bd634dDA143A06FeBb26DD493320"
+MAX_AMOUNT_REQUIRED = "1500000" # raw units, 6 decimals = 1.50 USDC
+PRICE_USD = "1.50"
+RESOURCE = "https://agents.cqlabs.co/report"
+# deploy-time receipt-chain anchor: head hash of the generation file the
+# Worker's in-memory generation splices (set from `python -I log/aat.py --check`)
+AAT_TAIL_HASH = "REPLACE_AT_DEPLOY_TIME"
+AAT_TAIL_GENERATION = "cqlabs-aat-gen2"
+SETTLE_TIMEOUT_S = "90"
+POLL_INTERVAL_S = "2"

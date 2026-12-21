@@ -1,0 +1,84 @@
+{
+ "schema": "cqlabs-eip712-vectors-v1",
+ "domain": {
+  "name": "USDC",
+  "version": "2",
+  "chainId": 84532,
+  "verifyingContract": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+ },
+ "keccak_references": {
+  "empty": "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
+  "abc": "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45",
+  "long_input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+  "long": "00e77ce2c4f77212a0d5df106b08157b77058479357a98a6039b457c469723e4",
+  "note": "reference digests computed by Python eth_utils.keccak (build-time generator)"
+ },
+ "note": "eth_account-signed TransferWithAuthorization vectors for worker.js's pure-JS keccak256+ecrecover (run: node endpoint/worker.test.js). Throwaway keys only - the .keys/ wallets are never used here.",
+ "vectors": [
+  {
+   "label": "vector-0",
+   "authorization": {
+    "from": "0xE378Ed68919F1F9777D822235CEEe9348B0b98c8",
+    "to": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320",
+    "value": "1500000",
+    "validAfter": "1797879240",
+    "validBefore": "1797879900",
+    "nonce": "0x35837f52d733524a31e884b499a7b852f3292aa9117a96f49ac8ad68a55267c7"
+   },
+   "signature": "780adfa88830dc5be05541f9d35bebaccc723f17dde1dde3a90f676a52be8ade64a0caeace3c17237cf94f347f828e3edcd08dae731ea8d7758182c08d3593671b",
+   "expected_signer": "0xe378ed68919f1f9777d822235ceee9348b0b98c8"
+  },
+  {
+   "label": "vector-1",
+   "authorization": {
+    "from": "0x8271210A8F2cdF0b07D8dB822365Fe99105B86E3",
+    "to": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320",
+    "value": "1500001",
+    "validAfter": "1797879250",
+    "validBefore": "1797879910",
+    "nonce": "0x52821c3fc99a2a51c055bcdeaf74348f02edb02deea82aa939d3dce053813d46"
+   },
+   "signature": "7a06153f834bdefddc376e49c0380fc08c47cab01d8f71c70d6cfaff60839f57063d70083a117f1345b3bf2057f9d4151c4c20a8e1f9ae5240f83dca65a4b3dc1c",
+   "expected_signer": "0x8271210a8f2cdf0b07d8db822365fe99105b86e3"
+  },
+  {
+   "label": "vector-2",
+   "authorization": {
+    "from": "0x0c7B9530D3C0FA7169CB4d7220519F998dFF5622",
+    "to": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320",
+    "value": "1500002",
+    "validAfter": "1797879260",
+    "validBefore": "1797879920",
+    "nonce": "0x812830d9ef20a089e3d3fad7864cb9ec724d504ce2a9801fa2dbdb24283efbed"
+   },
+   "signature": "d7bacf45c62f76354f233d42bccc30ec3828a6bd61af456a657e0128a43b41d045f756d827eeacabd80c61472563650fe7c04ea0b3e3ff36b7721a4b8d55b87c1b",
+   "expected_signer": "0x0c7b9530d3c0fa7169cb4d7220519f998dff5622"
+  },
+  {
+   "label": "vector-3",
+   "authorization": {
+    "from": "0x7EFB07d139566B7ed63778D7d8Fcf8385B3fB51F",
+    "to": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320",
+    "value": "1500003",
+    "validAfter": "1797879270",
+    "validBefore": "1797879930",
+    "nonce": "0x0801fb7a0f786d29240001d1aff6b2bf6aebcb725ff3bfcc73997c79cc522ad8"
+   },
+   "signature": "d8c8df9a84b6731b8a8bb37c1576a6d0c2b1477efff868ede329bc831873fbe83f2351cc4f2ead384d54b0961c0b5eb007f57f95b885a70f89f94043fb2d608f1c",
+   "expected_signer": "0x7efb07d139566b7ed63778d7d8fcf8385b3fb51f"
+  },
+  {
+   "label": "vector-4",
+   "authorization": {
+    "from": "0xD932A34ac6ea53C1df55E9de8F16B1E658702583",
+    "to": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320",
+    "value": "1500004",
+    "validAfter": "1797879280",
+    "validBefore": "1797879940",
+    "nonce": "0x6e5e9c80a2b03aa90425c2ab3f0693fe15e3130a5ef11582fb44af04a72d7b24"
+   },
+   "signature": "b5a55d1ebb4bdfd7dc8d1146b8662b7a5e205ccde81b11992c274468cde4895876516101721128afcb02d9a07d643cddeb67588b24e14d34333917c79ea839e41c",
+   "expected_signer": "0xd932a34ac6ea53c1df55e9de8f16b1e658702583"
+  }
+ ]
+}

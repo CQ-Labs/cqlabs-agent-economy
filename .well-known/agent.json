@@ -17,9 +17,9 @@
     {
       "id": "law-check",
       "name": "Counterparty Law-Check",
-      "description": "Deterministic pre-settlement check of a counterparty agent: principal of record present, receipts chain-valid, vocabulary lawful. Returns pass / fail-with-named-findings / refusal-of-service. Current status: STUB (heuristic checks, depth named per verdict) — full deterministic gate suite arriving; every verdict states its own audit depth.",
-      "tags": ["verification", "trust", "pre-settlement", "audit"],
-      "examples": ["Check agent X before I settle this job", "Is this counterparty's principal of record named?"]
+      "description": "Evaluator v0.1 — deterministic pre-settlement check of a counterparty agent (no LLM). Gates: registration parses + mandatory ERC-8004 fields present; principal of record named (absence = refusal CQL_NO_PRINCIPAL); payment addresses screened against OFAC SDN digital-currency data (hit = refusal CQL_SANCTIONS_HIT); receipt chain hash-linkage verified when presented. Verdict: ERC-8004-aligned 0-100 (refusals binary, depth-checked scored spectrum), verdict_class pass/fail/refused, audit depth named per verdict — v0.1 does NOT read the ERC-8004 registry on-chain, verify registration ownership/liveness, resolve responsibility URLs, or verify chain content beyond linkage.",
+      "tags": ["verification", "trust", "pre-settlement", "audit", "ofac"],
+      "examples": ["Check agent X before I settle this job", "Is this counterparty's principal of record named?", "Screen this payment address against OFAC"]
     },
     {
       "id": "reports",
