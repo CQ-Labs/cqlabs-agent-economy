@@ -70,5 +70,11 @@
   "act": "wild-verified",
   "artifact": "github-pages",
   "note": "all 5 URLs 200 from clean client; card live after nojekyll; chain read from the wild"
+ },
+ {
+  "ts": "2026-12-21T21:00:00Z",
+  "act": "outward-face-ruled",
+  "artifact": "surface-wide",
+  "note": "external operations run under CQ Labs (cqlabs.co); NEXUS is internal; surface rebranded and repo renamed cqlabs-agent-economy"
  }
 ]

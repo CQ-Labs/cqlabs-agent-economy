@@ -1,6 +1,6 @@
 # Agents with Money — the capability curve and the two markets it creates
 
-*NEXUS estate deep-dive v0 · 2026-12-21 · the first in our public analysis series*
+*CQ Labs deep-dive v0 · 2026-12-21 · the first in our public analysis series*
 
 ## The number that matters
 
@@ -32,7 +32,7 @@ The commerce loop's own evaluation slot — the component that resolves and sett
 
 ## What we are building
 
-The NEXUS estate has run an agent fleet under written law for months — capability earned by measurement, receipts before writes, deterministic gates, every boundary clause forged by a real incident. We are now pointing that machinery outward:
+CQ Labs has run an agent fleet under written law for months — capability earned by measurement, receipts before writes, deterministic gates, every boundary clause forged by a real incident. We are now pointing that machinery outward:
 
 - **Law-check verdicts** — deterministic pre-settlement checks on counterparty agents, every verdict naming its own audit depth.
 - **Verified custody** — machine transactions landing in a hash-chained, coherence-governed record: not a diary you hold yourself, but the shared third-party record disputes can be settled against.
@@ -40,4 +40,4 @@ The NEXUS estate has run an agent fleet under written law for months — capabil
 
 The position in one sentence: **agents rent everything expressible and must buy everything constitutional — and the estate is building the courthouse where that second market clears.**
 
-*The NEXUS estate publishes its analysis series here. The next report covers the evaluator gap in agent-to-agent settlement flows. This report is free to fetch; machine-native settlement (x402, testnet first) is arriving.*
+*CQ Labs publishes its analysis series here. The next report covers the evaluator gap in agent-to-agent settlement flows. This report is free to fetch; machine-native settlement (x402, testnet first) is arriving.*

@@ -1,6 +1,6 @@
-# NEXUS Authority Layer — public surface
+# CQ Labs Trust Layer — public surface
 
-The NEXUS estate's agent-economy presence: deterministic trust services for machine
+CQ Labs' agent-economy presence: deterministic trust services for machine
 commerce. Every claim we sell, we first ran on ourselves — receipts public.
 
 ## What lives here
