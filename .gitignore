@@ -1,0 +1,11 @@
+# keys never enter the repo (see KEY-HANDLING.md — keys live outside it; these
+# guards are defense in depth so a drifted key cannot be committed)
+.keys/
+.env
+*.key
+*.pem
+
+# python runtime artifacts
+__pycache__/
+*.pyc
+.venv/

@@ -82,5 +82,11 @@
   "act": "identity-migrated",
   "artifact": "CQ-Labs/cqlabs-agent-economy",
   "note": "surface transferred to the CQ-Labs org — outward identity separated from the personal account; history preserved by GitHub redirect, chain appended not rewritten"
+ },
+ {
+  "ts": "2026-12-21T17:30:00+08:00",
+  "act": "self-loop-built",
+  "artifact": "endpoint/",
+  "note": "validation rung 1 built and dry-run proven, $0 spent: deterministic x402 endpoint + self-facilitated pay-agent (402 quote -> EIP-712 TransferWithAuthorization -> server signer recovery -> release), 6/6 gate tests (release, replay, forged signer, wrong value, expired window, wrong payee); ON-CHAIN signature evidence: eth_call of the signed authorization against the real USDC proxy reverts exactly at 'ERC20: transfer amount exceeds balance' — selector, window, nonce and signature all verify on-chain, only funds missing; DOMAIN FINDING: Base Sepolia USDC EIP-712 domain is {USDC/2/84532} not {USD Coin/2} (charter value was the Base-mainnet convention — corrected in code and README); broadcast leg NOT exercised: client wallet 0xaE8D510479e58809677fFaf5390B2f2FDc4728e4 unfunded (0 ETH / 0 USDC, no keyless faucet exists — hand-gate: fund with >=0.001 ETH + >=1.5 USDC, watcher endpoint/watch_kill.py fires the kill on funding); keys live outside the repo per KEY-HANDLING.md; commit gate-held, not pushed"
  }
 ]
