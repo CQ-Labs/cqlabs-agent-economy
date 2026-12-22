@@ -53,7 +53,7 @@ export const CONFIG = {
   MAX_AMOUNT_REQUIRED: "1500000",
   MAX_AMOUNT_INT: 1500000,
   PRICE_USD: "1.50",
-  RESOURCE: "https://agents.cqlabs.co/report",
+  RESOURCE: "https://cqlabs-agents-economy.cqlabs.workers.dev/report", // the ACTUAL paid endpoint; the branded agents.cqlabs.co/report path is a static-site 404 until the zone moves to Cloudflare with a Workers route (named follow-up)
   AGENT_ID: "urn:cq-labs:agent:authority-endpoint",
   AGENT_VERSION: "0.1.0",
   PRINCIPAL: {

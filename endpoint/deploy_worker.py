@@ -70,7 +70,7 @@ def main():
         {"type": "plain_text", "name": "PAY_TO", "text": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320"},
         {"type": "plain_text", "name": "MAX_AMOUNT_REQUIRED", "text": "1500000"},
         {"type": "plain_text", "name": "PRICE_USD", "text": "1.50"},
-        {"type": "plain_text", "name": "RESOURCE", "text": "https://agents.cqlabs.co/report"},
+        {"type": "plain_text", "name": "RESOURCE", "text": "https://cqlabs-agents-economy.cqlabs.workers.dev/report"},
         {"type": "plain_text", "name": "AAT_TAIL_HASH", "text": tail_hash},
         {"type": "plain_text", "name": "AAT_TAIL_GENERATION", "text": "cqlabs-aat-gen3"},
         {"type": "plain_text", "name": "SETTLE_TIMEOUT_S", "text": "90"},
