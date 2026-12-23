@@ -1,0 +1,6 @@
+{
+  "name": "cqlabs-agent-economy-endpoint",
+  "private": true,
+  "type": "module",
+  "note": "worker.js and the batteries are ES modules (Cloudflare Workers run ESM natively; local node needs this marker). No npm dependencies — the batteries import node builtins only."
+}

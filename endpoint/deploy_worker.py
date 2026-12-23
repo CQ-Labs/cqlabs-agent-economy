@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Cloudflare Workers deployer — the REST-API door (no Node, no wrangler).
 
-Reads the API token from D:/NEXUS/.keys/cloudflare/secret.key (runtime only,
-never echoed, never committed). Uploads the worker module graph (worker.js +
+Reads the API token from $CLOUDFLARE_KEY_FILE, defaulting to the estate keys
+home (~/.nexus-keys/cloudflare/secret.key — the cross-box convention; the
+Windows box's D:/NEXUS/.keys/ predates it). Runtime only, never echoed,
+never committed. Uploads the worker module graph (worker.js +
 data/ofac_snapshot.generated.js + report.generated.js), sets the ruled vars
 (AAT_TAIL_HASH = the current generation head), enables the workers.dev
 subdomain, and smoke-probes the result.
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -15,7 +18,22 @@ import requests
 
 HERE = Path(__file__).parent
 REPO = HERE.parent
-TOKEN = (Path("D:/NEXUS/.keys/cloudflare/secret.key")).read_text(encoding="utf-8").strip()
+
+
+def _read_token():
+    """$CLOUDFLARE_KEY_FILE wins, then each box's estate keys home in turn."""
+    env = os.environ.get("CLOUDFLARE_KEY_FILE")
+    if env:
+        return Path(env).read_text(encoding="utf-8").strip()
+    for p in (Path("D:/NEXUS/.keys/cloudflare/secret.key"),      # the Windows box
+              Path.home() / ".nexus-keys" / "cloudflare" / "secret.key"):  # the cross-box home
+        if p.exists():
+            return p.read_text(encoding="utf-8").strip()
+    raise SystemExit("no Cloudflare token found — set CLOUDFLARE_KEY_FILE or place "
+                     "the key at ~/.nexus-keys/cloudflare/secret.key")
+
+
+TOKEN = _read_token()
 API = "https://api.cloudflare.com/client/v4"
 SCRIPT_NAME = "cqlabs-agents-economy"
 NS_TITLE = "cqlabs-agents-economy-STATE"  # the STATE KV namespace (PLAN §22 blocker 2)
