@@ -1071,12 +1071,40 @@ export default {
         verdict.aat_record_id = rec.record_id;
         return json(verdict, 200);
       }
+      if (path === "/stats") {
+        // the demand-experiment funnel readout (PLAN §23): counts derived from the
+        // same durable receipt chain the public chain publishes. Money-adjacent acts
+        // and refusals are receipted; QUOTE requests are not (bot-noise law) —
+        // request-level counts live in platform analytics.
+        const head = await loadHead();
+        const records = head.records || [];
+        const releases = records.filter((r) => r.action_type === "tool_call" && r.action_detail?.endpoint === "/report");
+        const gross = releases.reduce((n, r) => n + (r.action_detail?.amount_raw || 0), 0);
+        const refusals = records.filter((r) => r.action_type === "decision" && (r.action_detail?.event === "payment_refused" || r.action_detail?.event === "replay_refused")).length;
+        const replays = records.filter((r) => r.action_detail?.event === "replay_served").length;
+        return json({
+          funnel: {
+            releases: releases.length,
+            gross_usdc: (gross / 1e6).toFixed(2),
+            refusals,
+            idempotent_replays: replays,
+            first_release: releases[0]?.timestamp || null,
+            last_release: releases[releases.length - 1]?.timestamp || null,
+          },
+          receipt_chain: {
+            records_in_head: records.length,
+            archived_generations: head.generation_seq || 0,
+            note: "archived generations are not summed here (named limit) — the estate's full record is the repo log + the on-chain anchor",
+          },
+          audit: "counts derived from the hash-chained receipt records only; no claim beyond the chain's contents; no quote-request counts (bot-noise law)",
+        });
+      }
       if (path === "/report" || path === "") {
         const hdr = request.headers.get("X-PAYMENT");
         if (!hdr) return paymentRequired("X-PAYMENT header required - accepted: exact scheme, base-sepolia, USDC (see accepts)");
         return await handlePayment(hdr);
       }
-      return json({ error: "not found", routes: ["/health", "/law-check (GET/POST)", "/report"] }, 404);
+      return json({ error: "not found", routes: ["/health", "/law-check (GET/POST)", "/report", "/stats"] }, 404);
     } catch (exc) {
       return json({ error: `worker error: ${exc}`, audit: "unhandled exception surfaced honestly - no claim made" }, 500);
     }
