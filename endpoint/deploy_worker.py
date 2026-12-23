@@ -8,7 +8,13 @@ never committed. Uploads the worker module graph (worker.js +
 data/ofac_snapshot.generated.js + report.generated.js), sets the ruled vars
 (AAT_TAIL_HASH = the current generation head), enables the workers.dev
 subdomain, and smoke-probes the result.
+
+Networks (the rite flipped to base-mainnet 2026-12-24, PRIME's go):
+  --network base-mainnet  chainId 8453 · USDC 0x8335…2913 · EIP-712 name "USD Coin"
+                          (DOMAIN_SEPARATOR verified against the live contract 2026-12-24)
+  --network base-sepolia  chainId 84532 · USDC 0x036C…CF7e · EIP-712 name "USDC"
 """
+import argparse
 import json
 import os
 import sys
@@ -38,6 +44,23 @@ API = "https://api.cloudflare.com/client/v4"
 SCRIPT_NAME = "cqlabs-agents-economy"
 NS_TITLE = "cqlabs-agents-economy-STATE"  # the STATE KV namespace (PLAN §22 blocker 2)
 
+NETWORKS = {
+    "base-mainnet": {
+        "network": "base-mainnet",
+        "chain_id": "8453",
+        "rpc": "https://mainnet.base.org",
+        "usdc": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "eip712_name": "USD Coin",  # the mainnet contract's DOMAIN_SEPARATOR-verified pair
+    },
+    "base-sepolia": {
+        "network": "base-sepolia",
+        "chain_id": "84532",
+        "rpc": "https://sepolia.base.org",
+        "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "eip712_name": "USDC",
+    },
+}
+
 def api(method, path, **kw):
     r = requests.request(method, API + path,
                          headers={"Authorization": f"Bearer {TOKEN}", **kw.pop("headers", {})},
@@ -46,6 +69,10 @@ def api(method, path, **kw):
 
 
 def main():
+    ap = argparse.ArgumentParser(description="CQ Labs Worker deployer (REST door)")
+    ap.add_argument("--network", default="base-mainnet", choices=sorted(NETWORKS))
+    net = NETWORKS[ap.parse_args().network]
+
     # 1. the account
     r = api("GET", "/accounts")
     accounts = r.json().get("result", [])
@@ -81,10 +108,11 @@ def main():
     report_js = (HERE / "report.generated.js").read_text(encoding="utf-8")
 
     bindings = [
-        {"type": "plain_text", "name": "NETWORK", "text": "base-sepolia"},
-        {"type": "plain_text", "name": "CHAIN_ID", "text": "84532"},
-        {"type": "plain_text", "name": "RPC_URL", "text": "https://sepolia.base.org"},
-        {"type": "plain_text", "name": "USDC_ADDRESS", "text": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"},
+        {"type": "plain_text", "name": "NETWORK", "text": net["network"]},
+        {"type": "plain_text", "name": "CHAIN_ID", "text": net["chain_id"]},
+        {"type": "plain_text", "name": "RPC_URL", "text": net["rpc"]},
+        {"type": "plain_text", "name": "USDC_ADDRESS", "text": net["usdc"]},
+        {"type": "plain_text", "name": "EIP712_DOMAIN_NAME", "text": net["eip712_name"]},
         {"type": "plain_text", "name": "PAY_TO", "text": "0xeDCA4915a753bd634dDA143A06FeBb26DD493320"},
         {"type": "plain_text", "name": "MAX_AMOUNT_REQUIRED", "text": "1500000"},
         {"type": "plain_text", "name": "PRICE_USD", "text": "1.50"},

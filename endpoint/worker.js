@@ -68,11 +68,24 @@ export const CONFIG = {
 };
 
 const EIP712_DOMAIN = {
-  name: "USDC", // on-chain verified 2026-12-21 (see server.py note): NOT "USD Coin"
+  name: "USDC", // sepolia verified on-chain 2026-12-21: NOT "USD Coin" — mainnet Base is the MIRROR IMAGE
   version: "2",
   chainId: CONFIG.CHAIN_ID,
   verifyingContract: CONFIG.USDC_ADDRESS,
 };
+// per-request domain: the mainnet Base USDC contract verifies over name "USD Coin" /
+// version "2" (DOMAIN_SEPARATOR match verified against the live contract 2026-12-24),
+// while the sepolia deployment verifies over "USDC" — so the name rides the deploy
+// bindings (EIP712_DOMAIN_NAME) and the 402 quote advertises the same pair the payer
+// must sign over.
+function eip712Domain() {
+  return {
+    name: String(env().EIP712_DOMAIN_NAME || "USDC"),
+    version: "2",
+    chainId: Number(env().CHAIN_ID),
+    verifyingContract: env().USDC_ADDRESS,
+  };
+}
 
 const EVALUATOR_VERSION = "law-check v0.1";
 const SCHEMA_VERSION = "draft-sharif-agent-audit-trail-12";
@@ -276,7 +289,7 @@ export function recoverPayer(authorization, signatureHex) {
   const s = BigInt("0x" + bytesToHex(sig.slice(32, 64)));
   let recid = sig[64];
   if (recid >= 27) recid -= 27;
-  const digest = eip712Digest(EIP712_DOMAIN, null, {
+  const digest = eip712Digest(eip712Domain(), null, {
     from: authorization.from,
     to: authorization.to,
     value: authorization.value,
@@ -720,7 +733,7 @@ async function verifySettlementTx(txHash, auth) {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [txHash] });
   let receipt = null;
   let rpcDown = false;
-  for (const rpc of RPC_ENDPOINTS) {
+  for (const rpc of rpcEndpoints()) {
     try {
       const resp = await fetch(rpc, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(15_000) });
       const j = await resp.json();
@@ -745,7 +758,17 @@ async function verifySettlementTx(txHash, auth) {
   return { block: receipt.blockNumber, log_index: hit.logIndex, verified_at: nowIso() };
 }
 
-const RPC_ENDPOINTS = [env().RPC_URL, "https://base-sepolia-rpc.publicnode.com", "https://base-sepolia.drpc.org", "https://base-sepolia.gateway.tenderly.co"].map(String);
+function rpcEndpoints() {
+  // per-request, binding-driven: the module-freeze trap (a mainnet deploy polling
+  // sepolia RPCs forever) was caught by the rite's pre-flight verification
+  const isMain = String(env().NETWORK || "").includes("main");
+  return [
+    String(env().RPC_URL),
+    isMain ? "https://base.llamarpc.com" : "https://base-sepolia-rpc.publicnode.com",
+    isMain ? "https://base-public-node.nethermind.io" : "https://base-sepolia.drpc.org",
+    isMain ? "https://mainnet.base.org" : "https://base-sepolia.gateway.tenderly.co",
+  ].map(String);
+}
 
 // ------------------------------------------------------------ http helpers ---
 function json(body, status = 200) {
@@ -755,16 +778,18 @@ function json(body, status = 200) {
   });
 }
 function paymentRequired(error) {
+  // every advertised field is binding-driven (env()) — the rite caught the static
+  // CONFIG versions advertising testnet values on a mainnet deployment
   return json({
     x402Version: 1,
     error,
     accepts: [{
-      scheme: "exact", network: CONFIG.NETWORK,
-      maxAmountRequired: CONFIG.MAX_AMOUNT_REQUIRED,
-      payTo: CONFIG.PAY_TO, asset: CONFIG.USDC_ADDRESS, resource: CONFIG.RESOURCE,
-      description: "reports/agents-with-money-v0.md - estate-authored analysis of agents with money; deterministic x402 testnet settlement",
+      scheme: "exact", network: String(env().NETWORK),
+      maxAmountRequired: String(env().MAX_AMOUNT_REQUIRED),
+      payTo: env().PAY_TO, asset: env().USDC_ADDRESS, resource: env().RESOURCE,
+      description: "reports/agents-with-money-v0.md - estate-authored analysis of agents with money; deterministic x402 settlement",
       mimeType: "text/markdown",
-      extra: { name: "USDC", version: "2" },
+      extra: { name: String(env().EIP712_DOMAIN_NAME || "USDC"), version: "2" },
     }],
     audit: "402 price quote only - no verification performed on this request",
   }, 402);
@@ -1015,19 +1040,23 @@ async function handlePayment(hdr) {
 
 // ------------------------------------------------------------- fetch handler -
 export default {
-  async fetch(request, env) {
-    // wrangler.toml / deploy bindings override the built-in CONFIG at deploy time
-    _env = { ...CONFIG, ...(env || {}) };
+  async fetch(request, cfEnv) {
+    // wrangler.toml / deploy bindings override the built-in CONFIG at deploy time.
+    // The binding parameter is named cfEnv — an `env` parameter would SHADOW the
+    // module's env() accessor inside the handler body (caught live by the rite's
+    // verification: /health 500 "env is not a function").
+    _env = { ...CONFIG, ...(cfEnv || {}) };
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     try {
       if (path === "/health") {
         const bound = !!stateBinding();
         return json({
-          status: "ok", chain: CONFIG.CHAIN_ID, verifyingContract: CONFIG.USDC_ADDRESS,
-          payTo: CONFIG.PAY_TO, network: CONFIG.NETWORK, asset: CONFIG.USDC_ADDRESS,
-          price: CONFIG.PRICE_USD, maxAmountRequired: CONFIG.MAX_AMOUNT_REQUIRED,
-          resource: CONFIG.RESOURCE,
+          status: "ok", chain: Number(env().CHAIN_ID), verifyingContract: env().USDC_ADDRESS,
+          payTo: env().PAY_TO, network: String(env().NETWORK), asset: env().USDC_ADDRESS,
+          price: env().PRICE_USD, maxAmountRequired: String(env().MAX_AMOUNT_REQUIRED),
+          resource: env().RESOURCE,
+          eip712_domain: { name: String(env().EIP712_DOMAIN_NAME || "USDC"), version: "2" },
           durable_state: bound ? "kv-bound" : "MISSING — payments fail-closed (CQL_NO_DURABLE_STATE)",
           law_check: {
             status: "v0.1 deterministic gates", evaluator: EVALUATOR_VERSION,

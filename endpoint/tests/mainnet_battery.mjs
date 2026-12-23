@@ -14,14 +14,14 @@
 //
 // Run: node endpoint/tests/mainnet_battery.mjs   (or import { run } and await it)
 // Regenerate fixtures first: python -I endpoint/tests/gen_fixtures.py
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
+import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKER_URL = new URL("../worker.js", import.meta.url).href;
-const fixtures = JSON.parse(readFileSync(join(HERE, "payment_fixtures.json"), "utf-8"));
-const registry = new Map(Object.entries(fixtures.receipts).map(([k, v]) => [k.toLowerCase(), v]));
+let fixtures, registry; // set per run() — the battery drives EITHER network's fixture set
 
 // ------------------------------------------------------------------ harness --
 function makeKV() {
@@ -64,10 +64,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function baseEnv(kv, extra = {}) {
   const env = {
-    NETWORK: "base-sepolia", CHAIN_ID: "84532", RPC_URL: "https://stub.invalid",
+    NETWORK: fixtures.network || "base-sepolia", CHAIN_ID: String(fixtures.chain_id || 84532), RPC_URL: "https://stub.invalid",
     USDC_ADDRESS: fixtures.usdc, PAY_TO: fixtures.pay_to,
     MAX_AMOUNT_REQUIRED: String(fixtures.price_raw), PRICE_USD: "1.50",
     RESOURCE: "https://agents.cqlabs.co/report",
+    EIP712_DOMAIN_NAME: fixtures.eip712_name || "USDC",
     AAT_TAIL_GENERATION: "cqlabs-aat-gen3", AAT_TAIL_HASH: null,
     STATE: kv, ...extra,
   };
@@ -77,7 +78,7 @@ function baseEnv(kv, extra = {}) {
 
 function payHeader(s, extras) {
   const payload = { signature: s.signature, authorization: s.authorization, txHash: s.txHash, ...(extras || {}) };
-  return Buffer.from(JSON.stringify({ x402Version: 1, scheme: "exact", network: "base-sepolia", payload })).toString("base64");
+  return Buffer.from(JSON.stringify({ x402Version: 1, scheme: "exact", network: fixtures.network, payload })).toString("base64");
 }
 async function pay(mod, env, s, extras) {
   return await mod.default.fetch(
@@ -92,6 +93,7 @@ async function jsonOf(res) {
   const t = await res.text();
   try { return JSON.parse(t); } catch { return { _notJson: t.slice(0, 80) }; }
 }
+function body_402(res) { return "(unparsed body)"; }
 function nonceKey(s) { return "nonce:" + s.authorization.nonce.toLowerCase(); }
 async function lawCheck(mod, env, payload) {
   return await mod.default.fetch(new Request("https://worker.test/law-check", {
@@ -111,7 +113,21 @@ function check(name, ok, detail = "") {
 }
 
 // --------------------------------------------------------------------- run --
-export async function run() {
+// opts.fixturesFile: "payment_fixtures.json" (sepolia arm, default) or
+// "payment_fixtures_mainnet.json" (the mainnet-config arm — fixtures signed over
+// "USD Coin"/2/8453, the battery env carrying the mainnet bindings)
+export async function run(opts = {}) {
+  // self-refreshing fixtures: the battery regenerates its own fixture set at start
+  // (the short-window scenario needs ~10s of life left, so the gen must be in-run)
+  const arm = opts.arm || (opts.fixturesFile?.includes("mainnet") ? "mainnet" : "sepolia");
+  const pythonExe = opts.pythonPath || process.env.CQL_PYTHON || "D:/NEXUS/tmp/20261221-wild-test/.venv/Scripts/python.exe";
+  const genScript = join(HERE, "gen_fixtures.py");
+  if (existsSync(genScript) && existsSync(pythonExe)) {
+    execSync(`"${pythonExe}" -I "${genScript}" --network ${arm === "mainnet" ? "base-mainnet" : "base-sepolia"}`, { stdio: "pipe" });
+  }
+  fixtures = JSON.parse(readFileSync(join(HERE, opts.fixturesFile || (arm === "mainnet" ? "payment_fixtures_mainnet.json" : "payment_fixtures.json")), "utf-8"));
+  registry = new Map(Object.entries(fixtures.receipts).map(([k, v]) => [k.toLowerCase(), v]));
+  console.log(`--- battery arm: ${fixtures.network} (EIP-712 ${fixtures.eip712_name}/2, chainId ${fixtures.chain_id}) ---`);
   installRpcStub();
   const [mod1, mod2] = await Promise.all([
     import(WORKER_URL),
@@ -224,9 +240,11 @@ export async function run() {
     r = await mod1.default.fetch(new Request("https://worker.test/report"), env);
     body = await jsonOf(r);
     const a = body.accepts?.[0] || {};
-    check("W1 402 quote carries the x402 accepts block (scheme/network/amount/payTo/asset/resource)",
-      r.status === 402 && body.x402Version === 1 && a.scheme === "exact" && a.network === "base-sepolia"
-      && a.maxAmountRequired === "1500000" && a.payTo && a.asset && a.resource
+    check("W1 402 quote carries the x402 accepts block (scheme/network/amount/payTo/asset/resource/domain pair)",
+      r.status === 402 && body.x402Version === 1 && a.scheme === "exact" && a.network === fixtures.network
+      && a.maxAmountRequired === String(fixtures.price_raw) && a.payTo === fixtures.pay_to
+      && a.asset === fixtures.usdc && a.resource
+      && a.extra?.name === fixtures.eip712_name && a.extra?.version === "2"
       && String(body.audit).includes("no verification performed"), `status=${r.status}`);
     const nonceKeysBefore = [...kv._m.keys()].filter((k) => k.startsWith("nonce:")).length;
     await mod1.default.fetch(new Request("https://worker.test/report"), env);
@@ -246,11 +264,11 @@ export async function run() {
     for (const field of ["from", "to", "value", "validAfter", "validBefore", "nonce"]) {
       const auth = { ...S.happy.authorization };
       delete auth[field];
-      const hdr = Buffer.from(JSON.stringify({ x402Version: 1, scheme: "exact", network: "base-sepolia",
+      const hdr = Buffer.from(JSON.stringify({ x402Version: 1, scheme: "exact", network: fixtures.network,
         payload: { signature: S.happy.signature, authorization: auth, txHash: S.happy.txHash } })).toString("base64");
       const rr = await mod1.default.fetch(new Request("https://worker.test/report", { method: "GET", headers: { "X-PAYMENT": hdr } }), env);
       const j = await jsonOf(rr);
-      if (rr.status !== 402 || !String(j.error || "").includes(field)) { missingOk = false; missingHit = `${field}: ${rr.status}`; break; }
+      if (rr.status !== 402 || !String(j.error || "").includes(field)) { missingOk = false; missingHit = `${field}: ${rr.status} ${String(j.error || body_402(rr)).slice(0, 100)}`; break; }
     }
     check("F4 each missing authorization field -> 402 naming the field", missingOk, missingHit);
     const noSig = b64(JSON.stringify({ x402Version: 1, scheme: "exact", network: "base-sepolia",
@@ -288,7 +306,8 @@ export async function run() {
       b64(JSON.stringify({ x402Version: 1, scheme: "exact", network: "base-sepolia", dryRun: true,
         payload: { signature: S.happy.signature, authorization: S.happy.authorization, txHash: S.happy.txHash } })));
     await expect402("F12 wrong scheme/network -> 402",
-      b64(JSON.stringify({ x402Version: 1, scheme: "exact", network: "base-mainnet",
+      b64(JSON.stringify({ x402Version: 1, scheme: "exact",
+        network: fixtures.network === "base-mainnet" ? "base-sepolia" : "base-mainnet",
         payload: { signature: S.happy.signature, authorization: S.happy.authorization, txHash: S.happy.txHash } })));
 
     // F10 — unsigned risk_data is never trusted: extras + a receipt-less tx
@@ -422,8 +441,8 @@ export async function run() {
   return { pass: RESULTS.length - failed.length, fail: failed.length, failures: failed, kvUndefWrites: kv.undefWrites };
 }
 
-// direct CLI execution: node endpoint/tests/mainnet_battery.mjs
+// direct CLI execution: node endpoint/tests/mainnet_battery.mjs [mainnet]
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1].replace(/\\/g, "/")}`).href) {
-  const out = await run();
+  const out = await run({ arm: process.argv[2] === "mainnet" ? "mainnet" : "sepolia" });
   process.exitCode = out.fail ? 1 : 0;
 }
