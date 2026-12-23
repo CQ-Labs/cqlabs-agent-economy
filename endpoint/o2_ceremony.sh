@@ -41,12 +41,18 @@ echo "  bundle written: $BUNDLE ($(wc -c < "$BUNDLE") bytes); plaintext intermed
 # 3. the rehearsal — paste each key FROM THE PAPER SHEET at the hidden prompt
 echo ""
 echo "-- REHEARSAL: transcribe the keys onto paper FIRST (runbook Step 1), then paste each from PAPER at the hidden prompt --"
+# the rehearsal python — cross-box: the repo venv, a beside-repo venv, then the Windows layout
+PY=""
+for cand in "$REPO/.venv/bin/python" "$REPO/../.venv/bin/python" "$REPO/../.venv/Scripts/python.exe"; do
+  [ -x "$cand" ] && { PY="$cand"; break; }
+done
+[ -n "$PY" ] || { echo "no venv python found — build it first (the handoff bootstrap step 2)"; exit 1; }
 read -rp "  is the paper transcription done? [y/N] " yn
 if [[ "$yn" =~ ^[Yy]$ ]]; then
   echo "  [1/2] pay-agent working key (paper -> hidden prompt):"
-  "$REPO/../.venv/Scripts/python.exe" -I "$REPO/endpoint/key_rehearsal.py" --stdin --expect 0xaE8D510479e58809677fFaf5390B2f2FDc4728e4
+  "$PY" -I "$REPO/endpoint/key_rehearsal.py" --stdin --expect 0xaE8D510479e58809677fFaf5390B2f2FDc4728e4
   echo "  [2/2] merchant treasury key (paper -> hidden prompt):"
-  "$REPO/../.venv/Scripts/python.exe" -I "$REPO/endpoint/key_rehearsal.py" --stdin --expect 0xeDCA4915a753bd634dDA143A06FeBb26DD493320
+  "$PY" -I "$REPO/endpoint/key_rehearsal.py" --stdin --expect 0xeDCA4915a753bd634dDA143A06FeBb26DD493320
   echo ""
   echo "=== ceremony complete — bundle + rehearsal. Storage per the runbook: paper x2 (safe + offsite), bundle with the offsite copy, passphrase SEPARATE. ==="
 else
